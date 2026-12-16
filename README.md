@@ -46,7 +46,7 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 1. Pastikan **Python 3.10+** sudah terpasang.
 2. Clone repository dan masuk ke direktori proyek:
    ```zsh
-   git clone <url-repo-anda>
+   git clone (https://github.com/Mocha-mecha/meteora-lp-screener.git)
    cd bot-lp
    ```
 3. Buat virtual environment dan pasang dependensi:
