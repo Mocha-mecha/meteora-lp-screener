@@ -1,0 +1,29 @@
+# Rahasia & environment lokal
+.env
+.env.*
+!.env.example
+
+# Virtual environment Python
+.venv/
+venv/
+env/
+
+# Database & log runtime
+bot.db
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+bot.log
+*.log
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# File sistem & editor
+.DS_Store
+.vscode/
+.idea/
