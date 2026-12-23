@@ -38,72 +38,114 @@ def _format_durasi(detik):
     return f"{dtk}d"
 
 
-def periksa(kon, pool):
-    """Kembalikan (bintang, pesan) jika lolos, None jika gagal."""
-    catatan = []
-
-    def lolos(hasil, level=logging.INFO):
-        ok, alasan = hasil
-        if ok:
-            catatan.append(alasan)
-        else:
-            logging.log(level, "%s %s gagal: %s", pool["nama"], pool["alamat"], alasan)
-        return ok
-
-    if not lolos(checks.cek_pool(pool), logging.DEBUG):
-        return None
-    if not lolos(checks.cek_tvl_stabil(pool, db.riwayat_tvl(kon, pool["alamat"]))):
-        return None
-    token = jupiter.ambil_token(pool["mint"])
-    if not lolos(checks.cek_harga(token)):
-        return None
-    if not lolos(checks.cek_pvp(pool, meteora.cari_simbol(pool["simbol"]))):
-        return None
-    if not lolos(checks.cek_rug(rugcheck.ambil_laporan(pool["mint"]), pool)):
-        return None
-
-    bintang = checks.hitung_bintang(token)
+def _bangun_pesan(judul, pool, catatan, bintang=0, gagal=None):
     umur = (time.time() - pool["dibuat"]) / 3600
-    logging.info("SINYAL %s %s (%d bintang)", pool["nama"], pool["alamat"], bintang)
-    pesan = "\n".join([
-        "🚨 SINYAL LP",
-        f"{pool['nama']} {'⭐' * bintang}",
+    header = f"{pool['nama']} {'⭐' * bintang}" if bintang else pool["nama"]
+    baris = [
+        judul,
+        header,
         f"TVL ${pool['tvl']:,.0f} | MCap ${pool.get('mcap', 0):,.0f} | fee/TVL 30m {pool['fee_tvl_30m']:.2f}%",
         f"Volume 24j ${pool['volume_24h']:,.0f} | bin step {pool['bin_step']} | umur {umur:.1f} jam",
-        *[c for c in catatan if c != "ok"],
+    ]
+    if gagal:
+        baris.append(f"Status: Gagal di {gagal}")
+    baris.extend(c for c in catatan if c != "ok")
+    baris.extend([
         f"Pool: {pool['alamat']}",
         f"https://app.meteora.ag/dlmm/{pool['alamat']}",
     ])
-    return bintang, pesan
+    return "\n".join(baris)
+
+
+def periksa(kon, pool):
+    """Kembalikan (tervalidasi, bintang, pesan) jika lolos cek_pool, None jika gagal cek_pool."""
+    ok_pool, alasan_pool = checks.cek_pool(pool)
+    if not ok_pool:
+        logging.debug("%s %s gagal: %s", pool["nama"], pool["alamat"], alasan_pool)
+        return None
+
+    catatan = []
+
+    def kandidat_gagal(tahap, alasan):
+        logging.info("KANDIDAT %s %s gagal (%s): %s", pool["nama"], pool["alamat"], tahap, alasan)
+        pesan = _bangun_pesan(
+            "⚠️ KANDIDAT BERPOTENSI (BELUM TERVALIDASI)",
+            pool,
+            catatan,
+            gagal=f"{tahap} ({alasan})",
+        )
+        return False, 0, pesan
+
+    ok, alasan = checks.cek_tvl_stabil(pool, db.riwayat_tvl(kon, pool["alamat"]))
+    if not ok:
+        return kandidat_gagal("TVL stabil", alasan)
+    catatan.append(alasan)
+
+    token = jupiter.ambil_token(pool["mint"])
+    ok, alasan = checks.cek_harga(token)
+    if not ok:
+        return kandidat_gagal("Harga Jupiter", alasan)
+    catatan.append(alasan)
+
+    ok, alasan = checks.cek_pvp(pool, meteora.cari_simbol(pool["simbol"]))
+    if not ok:
+        return kandidat_gagal("Anti PvP", alasan)
+    catatan.append(alasan)
+
+    ok, alasan = checks.cek_rug(rugcheck.ambil_laporan(pool["mint"]), pool)
+    if not ok:
+        return kandidat_gagal("RugCheck", alasan)
+    catatan.append(alasan)
+
+    bintang = checks.hitung_bintang(token)
+    logging.info("SINYAL %s %s (%d bintang)", pool["nama"], pool["alamat"], bintang)
+    pesan = _bangun_pesan("🚨 SINYAL LP [TERVALIDASI]", pool, catatan, bintang=bintang)
+    return True, bintang, pesan
+
+
+def _kirim_sekali(kon, kunci, pool, pesan, uji):
+    if uji:
+        print(pesan, end="\n\n")
+        return
+    if not db.sudah_dikirim(kon, kunci) and notify.kirim(pesan, reply_markup=_kb_detail(pool)):
+        db.tandai_dikirim(kon, kunci)
 
 
 def siklus(kon, uji=False, status=None):
     pools = _ambil_pools_sol()
     db.simpan_tvl(kon, pools)
 
-    lolos = []
+    tervalidasi, kandidat = [], []
     for pool in pools:
         try:
             hasil = periksa(kon, pool)
         except Exception:
             logging.exception("error pada pool %s", pool["alamat"])
             continue
-        if hasil:
-            lolos.append((hasil[0], pool, hasil[1]))
+        if not hasil:
+            continue
+        ok, bintang, pesan = hasil
+        if ok:
+            tervalidasi.append((bintang, pool, pesan))
+        else:
+            kandidat.append((pool["fee_tvl_30m"], pool, pesan))
 
     if status is not None:
         status["siklus_terakhir"] = time.time()
         status["jumlah_pool"] = len(pools)
-        status["jumlah_lolos"] = len(lolos)
+        status["jumlah_lolos"] = len(tervalidasi)
+        status["jumlah_kandidat"] = len(kandidat)
         status["pools"] = pools
 
-    logging.info("%d pool SOL diperiksa, %d lolos", len(pools), len(lolos))
-    for _, pool, pesan in sorted(lolos, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
-        if uji:
-            print(pesan, end="\n\n")
-        elif not db.sudah_dikirim(kon, pool["alamat"]) and notify.kirim(pesan, reply_markup=_kb_detail(pool)):
-            db.tandai_dikirim(kon, pool["alamat"])
-    return len(pools), len(lolos)
+    logging.info(
+        "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi",
+        len(pools), len(tervalidasi), len(kandidat),
+    )
+    for _, pool, pesan in sorted(tervalidasi, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
+        _kirim_sekali(kon, pool["alamat"], pool, pesan, uji)
+    for _, pool, pesan in sorted(kandidat, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
+        _kirim_sekali(kon, f"kandidat:{pool['alamat']}", pool, pesan, uji)
+    return len(pools), len(tervalidasi), len(kandidat)
 
 
 def _pools_segar(status):
@@ -245,7 +287,7 @@ def _cmd_status(kon, status, _arg):
     uptime = _format_durasi(time.time() - status["mulai"])
     terakhir = (
         f"{_format_durasi(time.time() - status['siklus_terakhir'])} lalu "
-        f"({status['jumlah_pool']} pool SOL, {status['jumlah_lolos']} lolos)"
+        f"({status['jumlah_pool']} pool SOL, {status['jumlah_lolos']} tervalidasi, {status.get('jumlah_kandidat', 0)} kandidat)"
         if status.get("siklus_terakhir")
         else "belum berjalan"
     )
@@ -409,8 +451,11 @@ def _cmd_filter(kon, _status, arg):
 
 
 def _cmd_scan(kon, status, _arg):
-    jumlah, lolos = siklus(kon, status=status)
-    return f"Scan selesai: {jumlah} pool SOL diperiksa, {lolos} lolos.", _kb_scan()
+    jumlah, lolos, kandidat = siklus(kon, status=status)
+    return (
+        f"Scan selesai: {jumlah} pool SOL diperiksa, {lolos} tervalidasi, {kandidat} kandidat berpotensi.",
+        _kb_scan(),
+    )
 
 
 _PERINTAH = {
