@@ -1,4 +1,6 @@
 import logging
+import math
+import re
 import sys
 import time
 
@@ -178,9 +180,9 @@ def _ringkas_pool(indeks, p, ekstra=None):
 _REPLY_KEYBOARD = {
     "keyboard": [
         [{"text": "🔍 Scan Sekarang"}, {"text": "🔥 Trending"}],
-        [{"text": "🎯 Kandidat"}, {"text": "⚙️ Filter"}],
-        [{"text": "📊 Status"}, {"text": "🌐 Tes Jaringan"}],
-        [{"text": "❓ Bantuan"}],
+        [{"text": "🎯 Kandidat"}, {"text": "🔎 Cek Pool"}],
+        [{"text": "⚙️ Filter"}, {"text": "📊 Status"}],
+        [{"text": "🌐 Tes Jaringan"}, {"text": "❓ Bantuan"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -190,6 +192,7 @@ _TOMBOL_TEKS = {
     "🔍 Scan Sekarang": "scan",
     "🔥 Trending": "trending",
     "🎯 Kandidat": "kandidat",
+    "🔎 Cek Pool": "cek",
     "⚙️ Filter": "filter",
     "📊 Status": "status",
     "🌐 Tes Jaringan": "ping",
@@ -216,8 +219,9 @@ def _kb_inline(baris):
 def _kb_menu():
     return _kb_inline([
         [_btn("🔍 Scan", "cmd:scan"), _btn("🔥 Trending", "cmd:trending")],
-        [_btn("🎯 Kandidat", "cmd:kandidat"), _btn("⚙️ Filter", "cmd:filter")],
-        [_btn("📊 Status", "cmd:status"), _btn("🌐 Tes Jaringan", "cmd:ping")],
+        [_btn("🎯 Kandidat", "cmd:kandidat"), _btn("🔎 Cek Pool", "cmd:cek")],
+        [_btn("⚙️ Filter", "cmd:filter"), _btn("📊 Status", "cmd:status")],
+        [_btn("🌐 Tes Jaringan", "cmd:ping")],
     ])
 
 
@@ -265,14 +269,78 @@ def _kb_daftar_pool(urut, tipe):
     return _kb_inline(baris)
 
 
+_BATAS_FILTER = {
+    "tvl_min": (1, 10_000_000, "5k"),
+    "tvl_max": (1, 100_000_000, "50k"),
+    "mcap_min": (0, 10_000_000_000, "300k"),
+    "fee": (0, 100, "0.5"),
+    "vol": (0, 1_000, "2.5"),
+    "umur_min": (0, 100_000, "0.5"),
+    "umur_max": (0.1, 100_000, "400"),
+    "bin_min": (1, 1_000, "80"),
+    "bin_max": (1, 1_000, "400"),
+    "tvl_turun": (0, 100, "45"),
+    "harga_1j": (-99, 10_000, "13.5"),
+    "harga_24j": (-99, 100_000, "200"),
+    "skor_rug": (1, 100, "50"),
+    "top10": (0, 100, "30"),
+    "dev": (0, 100, "10"),
+    "insider": (0, 100, "25"),
+}
+
+_PASANGAN_MIN_MAX = [
+    ("tvl_min", "tvl_max", "TVL min tidak boleh lebih besar dari TVL maks."),
+    ("umur_min", "umur_max", "Umur min tidak boleh lebih besar dari Umur maks."),
+    ("bin_min", "bin_max", "Bin step min tidak boleh lebih besar dari Bin step maks."),
+]
+
+_RE_ALAMAT = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_RE_ALAMAT_URL = re.compile(r"(?:^|/|\b)([1-9A-HJ-NP-Za-km-z]{32,44})(?:$|[/?#])")
+
+_URUTAN_TOMBOL_FILTER = [
+    ("tvl_min", "TVL Min"), ("tvl_max", "TVL Max"),
+    ("mcap_min", "MCap Min"), ("vol", "Vol Min"),
+    ("fee", "Fee 30m"), ("tvl_turun", "TVL Drop"),
+    ("umur_min", "Umur Min"), ("umur_max", "Umur Max"),
+    ("bin_min", "Bin Min"), ("bin_max", "Bin Max"),
+    ("harga_1j", "Pump 1j"), ("harga_24j", "Pump 24j"),
+    ("skor_rug", "Skor Rug"), ("top10", "Top 10"),
+    ("dev", "Dev Max"), ("insider", "Insider"),
+]
+
+
+def _format_nilai_pendek(kunci, nilai):
+    if kunci in ("tvl_min", "tvl_max", "mcap_min"):
+        if nilai == 0:
+            return "Off"
+        if nilai >= 1_000_000:
+            return f"${nilai / 1_000_000:g}m"
+        if nilai >= 1_000:
+            return f"${nilai / 1_000:g}k"
+        return f"${nilai:g}"
+    if kunci in ("fee", "tvl_turun", "harga_1j", "harga_24j", "top10", "dev", "insider"):
+        return f"{nilai:g}%"
+    if kunci == "vol":
+        return f"{nilai:g}x"
+    if kunci in ("umur_min", "umur_max"):
+        return f"{nilai:g}j"
+    if kunci == "skor_rug":
+        return f"<{nilai:g}"
+    return f"{nilai:g}"
+
+
 def _kb_filter():
-    return _kb_inline([
-        [_btn("🟢 Longgar (Fee 0.2%)", "flt:longgar"), _btn("🟡 Sedang (Fee 0.5%)", "flt:sedang")],
-        [_btn("MCap ≥300K", "flt:mcap:300000"), _btn("MCap ≥500K", "flt:mcap:500000"), _btn("MCap Off", "flt:mcap:0")],
-        [_btn("Fee ≥0.2%", "flt:fee:0.2"), _btn("Fee ≥0.5%", "flt:fee:0.5"), _btn("Fee ≥1.0%", "flt:fee:1.0")],
-        [_btn("TVL 5K-40K", "flt:tvl5k"), _btn("TVL 10K-40K", "flt:tvl10k"), _btn("TVL 10K-100K", "flt:tvl100k")],
+    tombol_edit = []
+    for kunci, label in _URUTAN_TOMBOL_FILTER:
+        attr, _tipe, _ket = config.FILTER_KUNCI[kunci]
+        nilai = getattr(config, attr)
+        tombol_edit.append(_btn(f"✏️ {label} · {_format_nilai_pendek(kunci, nilai)}", f"fedit:{kunci}"))
+    baris = [tombol_edit[i:i + 2] for i in range(0, len(tombol_edit), 2)]
+    baris.extend([
+        [_btn("🟢 Longgar (0.2%)", "flt:longgar"), _btn("🟡 Sedang (0.5%)", "flt:sedang")],
         [_btn("🔴 Reset Default", "flt:reset"), _btn("🔍 Scan Sekarang", "cmd:scan")],
     ])
+    return _kb_inline(baris)
 
 
 def _cmd_help(_kon, _status, _arg):
@@ -351,17 +419,48 @@ def _cmd_kandidat(_kon, status, arg):
     return "\n\n".join(baris), _kb_daftar_pool(urut, "kand")
 
 
+def _ekstrak_alamat(teks):
+    teks = teks.strip()
+    if _RE_ALAMAT.match(teks):
+        return teks
+    if teks.startswith(("http://", "https://")):
+        cocok = _RE_ALAMAT_URL.findall(teks)
+        if cocok:
+            return cocok[-1]
+    return None
+
+
+def _cari_pool_cek(pools, kueri):
+    pool = next((p for p in pools if p["alamat"] == kueri), None)
+    if pool is not None:
+        return pool
+    cocok_mint = [p for p in pools if p["mint"] == kueri]
+    if cocok_mint:
+        sol_mint = [p for p in cocok_mint if p["mint_quote"] == config.SOL_MINT]
+        return max(sol_mint or cocok_mint, key=lambda p: p["tvl"])
+    cocok_sim = [p for p in pools if p["simbol"].upper() == kueri.upper()]
+    if cocok_sim:
+        sol_sim = [p for p in cocok_sim if p["mint_quote"] == config.SOL_MINT]
+        return max(sol_sim or cocok_sim, key=lambda p: p["tvl"])
+    return None
+
+
 def _cmd_cek(kon, status, arg):
     if not arg:
-        return "Pemakaian: /cek <alamat_pool_atau_simbol>", _kb_menu()
-    kueri = arg[0]
-    pools = _pools_segar(status)
-    pool = next((p for p in pools if p["alamat"] == kueri or p["mint"] == kueri), None)
+        status["menunggu_cek"] = time.time() + 120
+        return (
+            "Kirim alamat pool, alamat token (CA), atau simbol untuk dicek.\n"
+            "(Tips: lain kali cukup tempel alamatnya langsung di chat tanpa /cek)\n"
+            "Ketik /batal untuk membatalkan.",
+            {"force_reply": True, "selective": True, "input_field_placeholder": "Tempel alamat pool / CA / simbol"},
+        )
+    kueri = _ekstrak_alamat(arg[0]) or arg[0].strip()
+    pool = _cari_pool_cek(_pools_segar(status), kueri)
     if pool is None:
-        cocok = [p for p in pools if p["simbol"].upper() == kueri.upper()]
-        pool = max(cocok, key=lambda p: p["tvl"], default=None)
+        tambahan = meteora.cari_simbol(kueri) or []
+        pool = _cari_pool_cek(tambahan, kueri)
     if pool is None:
-        return f"Pool '{kueri}' tidak ditemukan di daftar SOL aktif (TVL >= ${config.TVL_SNAPSHOT_MIN:,}).", _kb_menu()
+        return f"Pool atau token '{kueri}' tidak ditemukan di Meteora DLMM.", _kb_menu()
 
     tahap = []
     ok, alasan = checks.cek_pool(pool)
@@ -406,11 +505,51 @@ def _daftar_filter():
         baris.append(f"- {kunci}: {nilai:g} ({ket})")
     baris.extend([
         "",
-        "Ketuk tombol di bawah untuk ubah cepat, atau ketik:",
+        "Ketuk tombol ✏️ di bawah untuk ubah nilai, pilih preset, atau ketik:",
         "/filter mcap 300k",
         "/filter tvl_min 5k tvl_max 50k fee 0.3",
     ])
     return "\n".join(baris)
+
+
+def _validasi_batch_filter(pasangan):
+    """Validasi pasangan (kunci_raw, nilai_raw) sebelum disimpan ke DB. Kembalikan (hasil_dict, error_str)."""
+    kandidat = {}
+    for raw_k, raw_v in pasangan:
+        raw_k = raw_k.lower()
+        kunci = config.FILTER_ALIAS.get(raw_k, raw_k)
+        if kunci not in config.FILTER_KUNCI:
+            return None, f"Kunci filter '{raw_k}' tidak dikenal. Ketik /filter untuk daftar kunci."
+        bawah, atas, contoh = _BATAS_FILTER[kunci]
+        try:
+            nilai = _parse_angka(str(raw_v))
+        except ValueError:
+            return None, f"Nilai '{raw_v}' untuk {kunci} bukan angka valid (contoh: {contoh})."
+        if not math.isfinite(nilai):
+            return None, f"Nilai '{raw_v}' untuk {kunci} tidak valid."
+        _, tipe, _ = config.FILTER_KUNCI[kunci]
+        nilai_ketik = tipe(round(nilai)) if tipe is int else tipe(nilai)
+        if not (bawah <= nilai_ketik <= atas):
+            return None, f"Nilai {kunci} harus antara {bawah:g} sampai {atas:g} (contoh: {contoh})."
+        kandidat[kunci] = nilai_ketik
+
+    pratinjau = {k: getattr(config, attr) for k, (attr, _, _) in config.FILTER_KUNCI.items()}
+    pratinjau.update(kandidat)
+    for k_min, k_max, pesan_err in _PASANGAN_MIN_MAX:
+        if pratinjau[k_min] > pratinjau[k_max]:
+            return None, f"{pesan_err} ({k_min}={pratinjau[k_min]:g}, {k_max}={pratinjau[k_max]:g})."
+    return kandidat, None
+
+
+def _simpan_batch_filter(kon, pasangan):
+    kandidat, err = _validasi_batch_filter(pasangan)
+    if err:
+        return None, err
+    diubah = []
+    for kunci, nilai in kandidat.items():
+        nilai_baru = db.simpan_filter(kon, kunci, nilai)
+        diubah.append((kunci, nilai_baru))
+    return diubah, None
 
 
 def _cmd_filter(kon, _status, arg):
@@ -426,27 +565,12 @@ def _cmd_filter(kon, _status, arg):
     if len(token) % 2 != 0:
         return "Format salah. Contoh: /filter mcap 300k fee 0.5\nKetik /filter untuk melihat daftar kunci.", _kb_filter()
 
-    diubah = []
-    for i in range(0, len(token), 2):
-        raw_k, raw_v = token[i].lower(), token[i + 1]
-        kunci = config.FILTER_ALIAS.get(raw_k, raw_k)
-        if kunci not in config.FILTER_KUNCI:
-            return f"Kunci filter '{raw_k}' tidak dikenal. Ketik /filter untuk daftar kunci.", _kb_filter()
-        try:
-            nilai = _parse_angka(raw_v)
-        except ValueError:
-            return f"Nilai '{raw_v}' untuk {kunci} bukan angka valid (contoh: 300k atau 0.5).", _kb_filter()
-        nilai_baru = db.simpan_filter(kon, kunci, nilai)
-        diubah.append(f"- {kunci} = {nilai_baru:g}")
+    pasangan = [(token[i], token[i + 1]) for i in range(0, len(token), 2)]
+    diubah, err = _simpan_batch_filter(kon, pasangan)
+    if err:
+        return f"Ditolak (tidak disimpan): {err}", _kb_filter()
 
-    pesan = ["Filter diperbarui & disimpan:", *diubah]
-    if config.TVL_MIN > config.TVL_MAX:
-        pesan.append("Peringatan: tvl_min > tvl_max.")
-    if config.BIN_STEP_MIN > config.BIN_STEP_MAX:
-        pesan.append("Peringatan: bin_min > bin_max.")
-    if config.UMUR_JAM_MIN > config.UMUR_JAM_MAX:
-        pesan.append("Peringatan: umur_min > umur_max.")
-    pesan.append("\n" + _daftar_filter())
+    pesan = ["Filter diperbarui & disimpan:", *[f"- {k} = {v:g}" for k, v in diubah], "\n" + _daftar_filter()]
     return "\n".join(pesan), _kb_filter()
 
 
@@ -482,13 +606,74 @@ def _jalankan_perintah(kon, status, cmd, arg):
         return f"Perintah /{cmd} gagal: {type(e).__name__}", _kb_menu()
 
 
+def _prompt_input_filter(kunci, pesan_error=None):
+    attr, _tipe, ket = config.FILTER_KUNCI[kunci]
+    nilai = getattr(config, attr)
+    bawah, atas, contoh = _BATAS_FILTER[kunci]
+    baris = []
+    if pesan_error:
+        baris.append(f"❌ {pesan_error} (tidak disimpan)")
+    baris.extend([
+        f"Kirim nilai baru untuk {kunci} ({ket}).",
+        f"Nilai sekarang: {nilai:g} | Batas wajar: {bawah:g} s/d {atas:g} | Contoh: {contoh}",
+        "Ketik /batal untuk membatalkan.",
+    ])
+    markup = {
+        "force_reply": True,
+        "selective": True,
+        "input_field_placeholder": contoh,
+    }
+    return "\n".join(baris), markup
+
+
 def tangani_pesan(kon, status, teks):
+    menunggu = status.get("menunggu")
+    if menunggu and time.time() > menunggu["kadaluarsa"]:
+        status["menunggu"] = None
+        menunggu = None
+    if status.get("menunggu_cek") and time.time() > status["menunggu_cek"]:
+        status["menunggu_cek"] = None
+
+    if menunggu:
+        if teks.lower() in ("/batal", "batal"):
+            status["menunggu"] = None
+            notify.kirim("Edit filter dibatalkan.")
+            return
+        if teks not in _TOMBOL_TEKS and not teks.startswith("/"):
+            kunci = menunggu["kunci"]
+            diubah, err = _simpan_batch_filter(kon, [(kunci, teks)])
+            if err:
+                menunggu["kadaluarsa"] = time.time() + 120
+                prompt, markup = _prompt_input_filter(kunci, err)
+                notify.kirim(prompt, reply_markup=markup)
+                return
+            status["menunggu"] = None
+            notify.ubah_pesan(menunggu["chat_id"], menunggu["msg_id"], _daftar_filter(), reply_markup=_kb_filter())
+            notify.kirim(f"✅ {diubah[0][0]} diperbarui menjadi {diubah[0][1]:g}.")
+            return
+        status["menunggu"] = None
+
+    alamat = _ekstrak_alamat(teks)
+    if status.get("menunggu_cek"):
+        if teks.lower() in ("/batal", "batal"):
+            status["menunggu_cek"] = None
+            notify.kirim("Cek pool dibatalkan.")
+            return
+        if teks not in _TOMBOL_TEKS and not teks.startswith("/"):
+            status["menunggu_cek"] = None
+            balasan, markup = _jalankan_perintah(kon, status, "cek", [alamat or teks.strip()])
+            notify.kirim(balasan, reply_markup=markup)
+            return
+        status["menunggu_cek"] = None
+
     if teks in _TOMBOL_TEKS:
         cmd, arg = _TOMBOL_TEKS[teks], []
     elif teks.startswith("/"):
         bagian = teks.split()
         cmd = bagian[0].lstrip("/").split("@")[0].lower()
         arg = bagian[1:]
+    elif alamat:
+        cmd, arg = "cek", [alamat]
     else:
         return
 
@@ -507,11 +692,28 @@ def tangani_callback(kon, status, event):
     logging.info("Tombol inline ditekan: %s", data)
     chat_id, msg_id = event["chat_id"], event["message_id"]
 
+    if data.startswith("fedit:"):
+        kunci = data[6:]
+        if kunci not in config.FILTER_KUNCI:
+            notify.jawab_callback(event["id"], "Filter tidak dikenal")
+            return
+        status["menunggu_cek"] = None
+        status["menunggu"] = {
+            "kunci": kunci,
+            "chat_id": chat_id,
+            "msg_id": msg_id,
+            "kadaluarsa": time.time() + 120,
+        }
+        notify.jawab_callback(event["id"], f"Kirim nilai baru {kunci}")
+        prompt, markup = _prompt_input_filter(kunci)
+        notify.kirim(prompt, chat_id=chat_id, reply_markup=markup)
+        return
+
     if data.startswith("cmd:"):
         cmd = data[4:]
         notify.jawab_callback(event["id"], f"Memproses /{cmd}...")
         balasan, markup = _jalankan_perintah(kon, status, cmd, [])
-        if cmd in ("scan",):
+        if cmd in ("scan", "cek"):
             notify.kirim(balasan, chat_id=chat_id, reply_markup=markup)
         else:
             notify.ubah_pesan(chat_id, msg_id, balasan, reply_markup=markup)
@@ -538,17 +740,12 @@ def tangani_callback(kon, status, event):
             db.reset_filter(kon)
             toast = "Filter dikembalikan ke default"
         elif aksi in _PRESET_FILTER:
-            for k, v in _PRESET_FILTER[aksi].items():
-                db.simpan_filter(kon, k, v)
-            toast = f"Preset {aksi} diterapkan"
+            diubah, err = _simpan_batch_filter(kon, list(_PRESET_FILTER[aksi].items()))
+            toast = f"Preset {aksi} diterapkan" if not err else err
         elif ":" in aksi:
             k, v = aksi.split(":", 1)
-            kunci = config.FILTER_ALIAS.get(k, k)
-            if kunci in config.FILTER_KUNCI:
-                db.simpan_filter(kon, kunci, float(v))
-                toast = f"{kunci} = {float(v):g}"
-            else:
-                toast = "Filter tidak dikenal"
+            diubah, err = _simpan_batch_filter(kon, [(k, v)])
+            toast = f"{diubah[0][0]} = {diubah[0][1]:g}" if not err else err
         else:
             toast = "Aksi filter tidak dikenal"
         notify.jawab_callback(event["id"], toast)
