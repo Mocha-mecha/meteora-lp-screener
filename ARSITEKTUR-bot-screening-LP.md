@@ -31,24 +31,42 @@ Arahnya satu: ambil, saring, kirim. Pool yang gagal di satu tahap langsung berhe
 | `checks.py` | `cek_pvp(pool, kembaran)` | → `Hasil` | tidak ada |
 | `checks.py` | `cek_rug(laporan, pool)` | → `Hasil` | tidak ada |
 | `checks.py` | `hitung_bintang(data)` | → int | tidak ada |
-| `net.py` | `get_json(url)` | → JSON atau `None` | internet (dipakai modul API) |
+| `net.py` | `get_json(url, ttl=0)`, `get_json_status`, `cek_url` | → JSON atau `None` | internet (dipakai modul API) |
 | `jupiter.py` | `ambil_token(mint)` | str → dict atau `None` | Jupiter |
 | `rugcheck.py` | `ambil_laporan(mint)` | str → dict atau `None` | RugCheck |
-| `db.py` | `buka`, `simpan_tvl`, `riwayat_tvl`, `sudah_dikirim`, `tandai_dikirim` | | SQLite |
-| `notify.py` | `kirim(teks)` | str → bool | Telegram |
-| `main.py` | `siklus()` | merangkai semuanya | semua modul |
+| `wallet.py` | `ringkas`, `posisi_terbuka`, `posisi_tertutup`, `tvl_pool`, `cek_wallet` | str → dict atau `None` | Meteora Portfolio & Pool API |
+| `db.py` | `buka`, `simpan_tvl`, `riwayat_tvl`, `sudah_dikirim`, `tandai_dikirim`, `wallet_*`, `pos_*`, `pengaturan_*` | | SQLite |
+| `notify.py` | `kirim`, `ubah_pesan`, `jawab_callback`, `ambil_interaksi` | → Telegram | Telegram |
+| `main.py` | `siklus()`, `siklus_wallet()`, `selang()`, UI Telegram | merangkai semuanya | semua modul |
 
 File pendukung: `requirements.txt` dan `.env.example`.
 
-## 3. Bentuk data
+## 3. Bentuk data & Pemetaan Field API
 
 ```python
-Pool = dict(alamat, nama, simbol, mint, mint_quote, tvl,
+Pool = dict(alamat, nama, simbol, mint, mint_quote, tvl, mcap,
             fee_tvl_30m, volume_24h, bin_step, dibuat)
 Hasil = tuple(lolos: bool, alasan: str)
 ```
 
-Respons API diubah ke `Pool` hanya di `meteora.py`. Kalau nama field API berubah, cukup satu file yang diperbaiki.
+Respons API diubah ke `Pool` hanya di `meteora.py`, dan portofolio wallet di `wallet.py`. Kalau nama field API berubah, cukup satu file yang diperbaiki.
+
+### Pemetaan Field Meteora Portfolio API (diverifikasi dengan data asli)
+- `GET /portfolio/open?user=<wallet>&page_size=50` (default `pageSize=20`, dengan `page_size=50` → `pageSize=50`; paginasi via `hasNext` & `page`):
+  - `pools[].poolAddress` → `pool` (str)
+  - `pools[].tokenX`, `pools[].tokenY` → `pasangan` (`"{tokenX}-{tokenY}"`)
+  - `pools[].balances` (str angka USD) → `saldo` (float)
+  - `pools[].unclaimedFees` (str angka USD) → `fee` (float)
+  - `pools[].pnl` (str angka USD) → `pnl` (float)
+  - `pools[].pnlPctChange` (str angka %) → `pnl_pct` (float)
+  - `pools[].feePerTvl24h` (str angka %) → `fee_tvl_24h` (float)
+  - `pools[].openPositionCount` (int), `pools[].outOfRange` (bool) | `bool(pools[].positionsOutOfRange)` → `keluar_rentang` (bool)
+- `GET /portfolio?user=<wallet>&days_back=90&page_size=50` (default `days_back=90`, default `pageSize=20`; paginasi via `hasNext` & `page`):
+  - `pools[].poolAddress` → `pool` (str)
+  - `pools[].pnlUsd` (str angka USD) → `pnl_usd` (float)
+  - `pools[].totalDeposit`, `totalWithdrawal`, `totalFee` (str) → float
+  - `pools[].lastClosedAt` (int unix detik) → `ditutup` (int)
+- Fallback TVL pool: `GET /pools/<poolAddress>` → `tvl` (float).
 
 ## 4. Database
 
@@ -56,7 +74,13 @@ Respons API diubah ke `Pool` hanya di `meteora.py`. Kalau nama field API berubah
 CREATE TABLE tvl (pool TEXT, waktu INTEGER, tvl REAL);
 CREATE INDEX idx_tvl ON tvl (pool, waktu);
 CREATE TABLE terkirim (pool TEXT PRIMARY KEY, waktu INTEGER);
+CREATE TABLE pengaturan (kunci TEXT PRIMARY KEY, nilai REAL);
+CREATE TABLE wallet (alamat TEXT PRIMARY KEY, label TEXT, dibuat INTEGER);
+CREATE TABLE wallet_pos (wallet TEXT, pool TEXT, PRIMARY KEY (wallet, pool));
 ```
+
+Skema `callback_data` wallet (semua ≤ 64 byte):
+`w:home`, `w:open:<alamat>`, `w:add`, `w:del:<alamat>`, `w:del:ok:<alamat>`, `w:notif`, `w:ref:<alamat>`, serta `m:home` untuk kembali ke panel utama.
 
 ## 5. Aturan batas
 

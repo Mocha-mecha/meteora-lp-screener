@@ -17,21 +17,22 @@ Mencari pool meme coin berpasangan SOL yang layak dijadikan LP, lalu mengirim no
 - Jangan mengarang nama field API. Cek dengan respons asli sebelum dipakai.
 - Data tidak ada atau API gagal berarti pool **tidak lolos**. Jangan dianggap aman.
 
-**Tidak boleh dibuat:** dashboard atau web UI, auto open/close posisi, wallet atau private key, swap, backtest, machine learning, ORM, Docker, multi-chain, DEX selain Meteora DLMM.
+**Tidak boleh dibuat:** dashboard atau web UI, auto open/close posisi, private key, swap, backtest, machine learning, ORM, Docker, multi-chain, DEX selain Meteora DLMM.
 
 ## 3. Struktur file
 
 ```
 config.py    # ambang dan interval
-main.py      # loop utama
+main.py      # loop utama dan UI Telegram
+wallet.py    # pemantau posisi & winrate wallet Meteora DLMM (read-only)
 meteora.py   # ambil pool
 checks.py    # semua filter
 jupiter.py   # ambil data harga token
 rugcheck.py  # ambil laporan keamanan
-net.py       # request dengan timeout dan rate limit
-db.py        # snapshot TVL dan riwayat notifikasi
-notify.py    # kirim Telegram
-.env         # token bot, chat id, API key Jupiter
+net.py       # request dengan timeout, rate limit, dan cache ttl
+db.py        # snapshot TVL, riwayat notifikasi, filter, wallet, wallet_pos
+notify.py    # kirim & terima interaksi Telegram
+.env         # token bot, chat id, API key Jupiter, allowed user IDs
 ```
 
 ## 4. Filter pool (Meteora, dijalankan pertama)
@@ -42,6 +43,7 @@ Sumber: `GET https://dlmm.datapi.meteora.ag/pools`
 |---|---|
 | Quote | SOL (cocokkan alamat mint `So11111111111111111111111111111111111111112`, bukan nama) |
 | TVL | $10.000 sampai $40.000 |
+| Market Cap | minimal $300.000 |
 | Fee/TVL 30 menit | minimal 1,0% |
 | Volume 24 jam | minimal 2,5 x TVL |
 | Umur pool | 0,5 sampai 400 jam |
@@ -84,7 +86,13 @@ Urutan cek: harga dulu, RugCheck terakhir. Berhenti di kriteria pertama yang gag
 - Jika satu request gagal, catat di log dan lanjutkan. Bot tidak boleh mati.
 - Beri timeout 10 detik dan jeda saat terkena rate limit (HTTP 429).
 
-## 9. Selesai jika
+## 9. Pemantau Wallet LP (Meteora DLMM, read-only)
+
+- Menyimpan hingga 20 alamat wallet Solana publik (tanpa private key/transaksi).
+- Menampilkan posisi terbuka (pool, pasangan token, TVL, saldo USD, fee belum diklaim, PnL, keluar rentang), winrate per pool tertutup (jendela 90 hari), dan link ke `app.meteora.ag/dlmm/<pool>`.
+- Polling otomatis tiap 300 detik untuk mengirim notifikasi saat wallet membuka posisi di pool baru (hanya jika `notif_wallet` aktif; gagal API tidak mengubah `wallet_pos`).
+
+## 10. Selesai jika
 
 - [ ] `python main.py --once` menampilkan pool lolos dan alasan pool yang gagal
 - [ ] Satuan `fee_tvl_ratio` dan `created_at` sudah dicocokkan dengan data asli
