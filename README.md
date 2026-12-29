@@ -13,10 +13,18 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
   4. **Anti-PvP (Meteora):** memastikan token memiliki TVL terbesar di antara simbol kembar berpasangan SOL.
   5. **Keamanan Token (RugCheck):** cek mint/freeze authority, risiko `danger`, skor normalisasi, top 10 holder, kepemilikan dev, dan jaringan insider.
 - **Skor Bintang (`⭐`)** berdasarkan momentum harga 1j/24j dan umur token untuk mengurutkan kualitas sinyal.
+- **Pembeda Sinyal & Kandidat Berpotensi:**
+  - `🚨 SINYAL LP [TERVALIDASI]`: pool yang lolos seluruh tahap screening.
+  - `⚠️ KANDIDAT BERPOTENSI (BELUM TERVALIDASI)`: pool yang lolos filter awal (`cek_pool`) namun gagal di tahap lanjutan, lengkap dengan alasan gagalnya (deduplikasi terpisah agar tidak memblokir sinyal tervalidasi).
+- **Pemantau Wallet LP (Meteora DLMM, Read-Only):**
+  - Simpan hingga `20` alamat wallet Solana publik (tanpa private key/transaksi) via panel `/wallet`.
+  - Menampilkan posisi terbuka (pasangan token, TVL, saldo USD, fee belum diklaim, PnL, status keluar rentang), winrate per pool tertutup 90 hari, dan tombol link langsung ke Meteora.
+  - Polling otomatis tiap `300` detik untuk mengirim notifikasi saat wallet membuka posisi di pool baru (bisa ON/OFF dari panel wallet).
 - **Kontrol Telegram Lengkap:**
-  - **Reply Keyboard** persisten dan **Inline Keyboard** interaktif.
-  - Ubah ambang filter langsung dari Telegram (`/filter`) tanpa mengedit kode; tersimpan permanen di `bot.db`.
-  - Cek manual 1 pool (`/cek`), lihat daftar pool aktif (`/trending`, `/kandidat`), tes koneksi & latensi API (`/ping`), dan pemicu scan manual (`/scan`).
+  - **Reply Keyboard** persisten dan **Inline Keyboard** interaktif (termasuk pembatasan akses opsional `TELEGRAM_ALLOWED_IDS`).
+  - Ubah ambang filter langsung dari Telegram (`/filter`) via tombol `✏️` (**Force Reply** + validasi nilai wajar) atau preset; tersimpan permanen di `bot.db`.
+  - **Cek pool cepat:** cukup tempel alamat pool, CA token, atau link URL Meteora langsung ke chat tanpa mengetik `/cek`.
+  - Lihat daftar pool aktif (`/trending`, `/kandidat`), tes koneksi & latensi API (`/ping`), dan pemicu scan manual (`/scan`).
 
 ---
 
@@ -24,16 +32,18 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 
 | File | Fungsi |
 |---|---|
-| `main.py` | Loop utama screening, format pesan sinyal, dan handler perintah/keyboard Telegram |
-| `config.py` | Nilai default ambang filter, interval, dan definisi kunci `/filter` |
+| `main.py` | Loop utama screening, polling wallet, dan UI/keyboard Telegram |
+| `wallet.py` | Pengambilan posisi terbuka, winrate per pool tertutup, dan TVL wallet (read-only) |
+| `config.py` | Nilai default ambang filter, konfigurasi wallet, interval, dan definisi kunci `/filter` |
 | `meteora.py` | Pengambilan data pool & pencarian simbol dari Meteora DLMM API |
 | `checks.py` | Seluruh fungsi logika filter pool, TVL stabil, harga, anti-PvP, RugCheck, dan bintang |
 | `jupiter.py` | Pengambilan data harga & umur token dari Jupiter API |
 | `rugcheck.py` | Pengambilan laporan keamanan token dari RugCheck API |
-| `net.py` | HTTP client (`requests.Session`), retry/rate-limit handling, dan cek latensi |
-| `db.py` | Penyimpanan SQLite (`bot.db`) untuk snapshot TVL, riwayat notifikasi, dan override filter |
-| `notify.py` | Integrasi Telegram Bot API (`sendMessage`, `editMessageText`, `getUpdates`, `setMyCommands`) |
+| `net.py` | HTTP client (`requests.Session`), retry/rate-limit handling, cache TTL, dan cek latensi |
+| `db.py` | Penyimpanan SQLite (`bot.db`) untuk snapshot TVL, notifikasi, filter, `wallet`, dan `wallet_pos` |
+| `notify.py` | Integrasi Telegram Bot API (`sendMessage`, `editMessageText`, `getUpdates`, `setMyCommands`) & hak akses |
 | `diagnosa.py` | Skrip pemeriksaan koneksi API, kecocokan satuan data, dan breakdown tahap filter |
+| `tests/test_wallet.py` | Unit test data tiruan (tanpa internet) untuk fitur wallet dan regresi screening LP |
 | `.env.example` | Template variabel environment rahasia |
 | `requirements.txt` | Daftar dependensi Python (`requests`, `python-dotenv`) |
 | `SPEC-bot-screening-LP.md` | Spesifikasi dasar kebutuhan bot |
@@ -46,8 +56,8 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 1. Pastikan **Python 3.10+** sudah terpasang.
 2. Clone repository dan masuk ke direktori proyek:
    ```zsh
-   git clone (https://github.com/Mocha-mecha/meteora-lp-screener.git)
-   cd bot-lp
+   git clone https://github.com/Mocha-mecha/meteora-lp-screener.git
+   cd meteora-lp-screener
    ```
 3. Buat virtual environment dan pasang dependensi:
    ```zsh
@@ -69,10 +79,12 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
    TELEGRAM_TOKEN=1234567890:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
    TELEGRAM_CHAT_ID=123456789
    JUPITER_API_KEY=
+   TELEGRAM_ALLOWED_IDS=
    ```
    - **`TELEGRAM_TOKEN`**: token bot lengkap dari `@BotFather` (format `<id_bot>:<token>`).
    - **`TELEGRAM_CHAT_ID`**: User ID Telegram Anda (cek lewat `@userinfobot`) atau ID grup/channel tujuan. Jangan lupa kirim `/start` ke bot Anda terlebih dahulu.
    - **`JUPITER_API_KEY`**: opsional, isi jika terkena pembatasan rate limit atau `HTTP 401` dari Jupiter API.
+   - **`TELEGRAM_ALLOWED_IDS`**: opsional, daftar User ID Telegram yang diizinkan mengontrol bot (pisahkan koma) jika bot dipakai di grup.
 
 > **Keamanan:** File `.env`, `bot.db`, `bot.log`, `.venv/`, dan `__pycache__/` sudah otomatis dikecualikan di `.gitignore` agar token, chat ID, dan log lokal Anda tidak ikut terpublikasi ke GitHub.
 
@@ -155,9 +167,12 @@ Kirim `/start` di chat bot Anda untuk memunculkan **Reply Keyboard** dan menu **
 | `/scan` | Menjalankan 1 siklus screening saat itu juga |
 | `/trending [N]` | Top `N` pool SOL dengan `fee/TVL 30m` tertinggi (default 5, maks 10) |
 | `/kandidat [N]` | Top `N` pool SOL di rentang TVL target beserta alasan gagal `cek_pool` |
-| `/cek <pool\|simbol>` | Cek detail 1 pool melalui seluruh 5 tahap filter |
-| `/filter` | Lihat nilai filter aktif & ubah via tombol preset atau teks (mis. `/filter mcap 300k fee 0.3`) |
+| `/cek <pool\|simbol>` | Cek detail 1 pool melalui seluruh 5 tahap filter (atau cukup tempel alamat pool/CA/URL langsung di chat) |
+| `/filter` | Lihat nilai filter aktif & ubah via tombol `✏️` (Force Reply), preset, atau teks (mis. `/filter mcap 300k fee 0.3`) |
 | `/filter reset` | Kembalikan seluruh filter ke nilai default `config.py` |
+| `/wallet` | Buka panel pemantau wallet LP (daftar wallet, posisi terbuka, winrate, toggle notifikasi) |
+| `/wallet_tambah <alamat> [label]` | Tambah alamat wallet Solana untuk dipantau (maks 20 wallet) |
+| `/wallet_hapus <alamat\|label>` | Hapus wallet beserta riwayat posisinya dari pemantauan |
 | `/status` | Cek uptime, hasil siklus terakhir, jumlah snapshot TVL di DB, dan filter aktif |
 | `/ping` | Tes koneksi & latensi (ms) ke Meteora, Jupiter, RugCheck, dan Telegram |
 
@@ -177,6 +192,30 @@ Kirim `/start` di chat bot Anda untuk memunculkan **Reply Keyboard** dan menu **
 | Perubahan Harga 1j / 24j | `<= +13.5%` / `<= +200%` | `harga_1j`, `harga_24j` |
 | Skor RugCheck | `< 50` | `skor_rug` |
 | Top 10 / Dev / Insider | `<= 30%` / `<= 10%` / `<= 25%` | `top10`, `dev`, `insider` |
+
+---
+
+## Riwayat Update
+
+### `v0.2.0` — Pemantau Wallet LP Meteora DLMM
+- Menambahkan [wallet.py](wallet.py) dan panel `/wallet` (`/wallet_tambah`, `/wallet_hapus`, tombol inline `👛 Wallet`) untuk memantau hingga 20 wallet Solana publik (read-only).
+- Menampilkan daftar posisi terbuka (TVL, saldo USD, fee belum diklaim, PnL, status keluar rentang) dan winrate per pool tertutup 90 hari.
+- Polling posisi baru tiap 300 detik (`siklus_wallet`) dengan baseline awal saat tambah wallet, sakelar `🔔 Notifikasi: ON/OFF`, proteksi gagal API/halaman terpotong, serta cache TTL di `net.py`.
+- Menambahkan dukungan `parse_mode="HTML"`, pembatasan akses `TELEGRAM_ALLOWED_IDS` di `notify.py`, `selang()` agar tombol tetap responsif saat siklus berjalan, serta unit test lengkap di `tests/test_wallet.py`.
+
+### Update Sebelumnya (`v0.1.x`)
+- **Force Reply `/filter` & Cek Langsung:** tombol edit `✏️` sejajar di `/filter` dengan validasi batas wajar & pasangan min/max sebelum tersimpan ke `bot.db`; tempel alamat pool, CA token, atau link URL langsung di chat untuk menjalankan `/cek` tanpa mengetik perintah.
+- **Pembeda Sinyal & Kandidat Berpotensi:** push Telegram dibedakan antara `🚨 SINYAL LP [TERVALIDASI]` dan `⚠️ KANDIDAT BERPOTENSI (BELUM TERVALIDASI)` dengan deduplikasi terpisah di `bot.db`.
+- **Rilis Awal (`v0.1.0`):** screening otomatis pool Meteora DLMM pasangan SOL (termasuk filter `MCap >= $300k`), filter dinamis `/filter`, serta Reply & Inline Keyboard Telegram.
+
+---
+
+## Pengujian Lokal
+
+Menjalankan seluruh unit test (data tiruan, tanpa internet):
+```zsh
+.venv/bin/python -m unittest discover -s tests -v
+```
 
 ---
 
