@@ -1,3 +1,4 @@
+import html
 import logging
 import math
 import re
@@ -12,6 +13,7 @@ import meteora
 import net
 import notify
 import rugcheck
+import wallet
 
 MENU_PERINTAH = [
     ("help", "Daftar perintah bot"),
@@ -21,6 +23,7 @@ MENU_PERINTAH = [
     ("kandidat", "Pool TVL $10k-$40k teratas & alasan gagal"),
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
+    ("wallet", "Pantau posisi & winrate wallet LP"),
     ("scan", "Jalankan screening siklus sekarang"),
 ]
 
@@ -113,41 +116,51 @@ def _kirim_sekali(kon, kunci, pool, pesan, uji):
         db.tandai_dikirim(kon, kunci)
 
 
-def siklus(kon, uji=False, status=None):
-    pools = _ambil_pools_sol()
-    db.simpan_tvl(kon, pools)
-
-    tervalidasi, kandidat = [], []
-    for pool in pools:
-        try:
-            hasil = periksa(kon, pool)
-        except Exception:
-            logging.exception("error pada pool %s", pool["alamat"])
-            continue
-        if not hasil:
-            continue
-        ok, bintang, pesan = hasil
-        if ok:
-            tervalidasi.append((bintang, pool, pesan))
-        else:
-            kandidat.append((pool["fee_tvl_30m"], pool, pesan))
-
+def siklus(kon, uji=False, status=None, selang=None):
+    if status is not None and status.get("scan_berjalan"):
+        return status.get("jumlah_pool", 0), status.get("jumlah_lolos", 0), status.get("jumlah_kandidat", 0)
     if status is not None:
-        status["siklus_terakhir"] = time.time()
-        status["jumlah_pool"] = len(pools)
-        status["jumlah_lolos"] = len(tervalidasi)
-        status["jumlah_kandidat"] = len(kandidat)
-        status["pools"] = pools
+        status["scan_berjalan"] = True
+    try:
+        pools = _ambil_pools_sol()
+        db.simpan_tvl(kon, pools)
 
-    logging.info(
-        "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi",
-        len(pools), len(tervalidasi), len(kandidat),
-    )
-    for _, pool, pesan in sorted(tervalidasi, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
-        _kirim_sekali(kon, pool["alamat"], pool, pesan, uji)
-    for _, pool, pesan in sorted(kandidat, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
-        _kirim_sekali(kon, f"kandidat:{pool['alamat']}", pool, pesan, uji)
-    return len(pools), len(tervalidasi), len(kandidat)
+        tervalidasi, kandidat = [], []
+        for pool in pools:
+            if selang:
+                selang()
+            try:
+                hasil = periksa(kon, pool)
+            except Exception:
+                logging.exception("error pada pool %s", pool["alamat"])
+                continue
+            if not hasil:
+                continue
+            ok, bintang, pesan = hasil
+            if ok:
+                tervalidasi.append((bintang, pool, pesan))
+            else:
+                kandidat.append((pool["fee_tvl_30m"], pool, pesan))
+
+        if status is not None:
+            status["siklus_terakhir"] = time.time()
+            status["jumlah_pool"] = len(pools)
+            status["jumlah_lolos"] = len(tervalidasi)
+            status["jumlah_kandidat"] = len(kandidat)
+            status["pools"] = pools
+
+        logging.info(
+            "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi",
+            len(pools), len(tervalidasi), len(kandidat),
+        )
+        for _, pool, pesan in sorted(tervalidasi, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
+            _kirim_sekali(kon, pool["alamat"], pool, pesan, uji)
+        for _, pool, pesan in sorted(kandidat, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
+            _kirim_sekali(kon, f"kandidat:{pool['alamat']}", pool, pesan, uji)
+        return len(pools), len(tervalidasi), len(kandidat)
+    finally:
+        if status is not None:
+            status["scan_berjalan"] = False
 
 
 def _pools_segar(status):
@@ -181,8 +194,9 @@ _REPLY_KEYBOARD = {
     "keyboard": [
         [{"text": "🔍 Scan Sekarang"}, {"text": "🔥 Trending"}],
         [{"text": "🎯 Kandidat"}, {"text": "🔎 Cek Pool"}],
-        [{"text": "⚙️ Filter"}, {"text": "📊 Status"}],
-        [{"text": "🌐 Tes Jaringan"}, {"text": "❓ Bantuan"}],
+        [{"text": "⚙️ Filter"}, {"text": "👛 Wallet"}],
+        [{"text": "📊 Status"}, {"text": "🌐 Tes Jaringan"}],
+        [{"text": "❓ Bantuan"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -194,6 +208,7 @@ _TOMBOL_TEKS = {
     "🎯 Kandidat": "kandidat",
     "🔎 Cek Pool": "cek",
     "⚙️ Filter": "filter",
+    "👛 Wallet": "wallet",
     "📊 Status": "status",
     "🌐 Tes Jaringan": "ping",
     "❓ Bantuan": "help",
@@ -220,8 +235,8 @@ def _kb_menu():
     return _kb_inline([
         [_btn("🔍 Scan", "cmd:scan"), _btn("🔥 Trending", "cmd:trending")],
         [_btn("🎯 Kandidat", "cmd:kandidat"), _btn("🔎 Cek Pool", "cmd:cek")],
-        [_btn("⚙️ Filter", "cmd:filter"), _btn("📊 Status", "cmd:status")],
-        [_btn("🌐 Tes Jaringan", "cmd:ping")],
+        [_btn("⚙️ Filter", "cmd:filter"), _btn("👛 Wallet", "w:home")],
+        [_btn("📊 Status", "cmd:status"), _btn("🌐 Tes Jaringan", "cmd:ping")],
     ])
 
 
@@ -574,8 +589,154 @@ def _cmd_filter(kon, _status, arg):
     return "\n".join(pesan), _kb_filter()
 
 
+def _singkat_alamat(alamat):
+    return f"{alamat[:4]}…{alamat[-4:]}"
+
+
+def _fmt_usd_pendek(nilai):
+    if nilai is None:
+        return "-"
+    if nilai >= 1_000_000:
+        return f"${nilai / 1_000_000:.1f}m"
+    if nilai >= 1_000:
+        return f"${nilai / 1_000:.1f}k"
+    return f"${nilai:,.0f}"
+
+
+def _fmt_pnl(nilai):
+    if nilai is None:
+        return "data tidak tersedia"
+    tanda = "+" if nilai >= 0 else "-"
+    return f"{tanda}${abs(nilai):,.0f}"
+
+
+def _label_wallet(alamat, label):
+    return html.escape(label) if label else _singkat_alamat(alamat)
+
+
+def _panel_wallet(kon):
+    daftar = db.wallet_daftar(kon)
+    notif_on = db.pengaturan_ambil(kon, "notif_wallet", 1) == 1
+    baris_teks = [f"👛 <b>Wallet dipantau ({len(daftar)}/{config.WALLET_MAKS})</b>"]
+    if not daftar:
+        baris_teks.append("Belum ada wallet. Tekan ➕ Tambah untuk mulai memantau.")
+
+    tombol = []
+    for alamat, label, _ in daftar:
+        teks_btn = f"{label} · {_singkat_alamat(alamat)}" if label else _singkat_alamat(alamat)
+        tombol.append([_btn(teks_btn, f"w:open:{alamat}")])
+    tombol.append([
+        _btn("➕ Tambah", "w:add"),
+        _btn(f"🔔 Notifikasi: {'ON' if notif_on else 'OFF'}", "w:notif"),
+    ])
+    tombol.append([_btn("◀️ Kembali", "m:home"), _btn("🏠 Menu", "m:home")])
+    return "\n".join(baris_teks), _kb_inline(tombol)
+
+
+def _kartu_wallet(kon, status, alamat, refresh=False):
+    cocok = [row for row in db.wallet_daftar(kon) if row[0] == alamat]
+    if not cocok:
+        teks, kb = _panel_wallet(kon)
+        return "Wallet tidak ditemukan.\n\n" + teks, kb
+    _, label, _ = cocok[0]
+    nama = _label_wallet(alamat, label)
+    data = wallet.ringkas(alamat, pools=status.get("pools"), ttl_terbuka=0 if refresh else None)
+    if data is None:
+        kb = _kb_inline([[
+            _btn("🔄 Refresh", f"w:ref:{alamat}"),
+            _btn("🗑 Hapus", f"w:del:{alamat}"),
+            _btn("◀️ Kembali", "w:home"),
+        ]])
+        return f"👛 <b>{nama}</b>\n<code>{alamat}</code>\n\ndata tidak tersedia", kb
+
+    wr = data["winrate"]
+    baris = [
+        f"👛 <b>{nama}</b>",
+        f"<code>{alamat}</code>",
+        f"Winrate: {wr['teks']} · PnL tertutup: {_fmt_pnl(wr['pnl_total'])}",
+        "",
+        f"Posisi terbuka ({len(data['posisi'])}):",
+    ]
+    tampil = data["posisi"][:5]
+    if not tampil:
+        baris.append("• Tidak ada posisi terbuka.")
+    for p in tampil:
+        tvl_teks = _fmt_usd_pendek(p["tvl"])
+        ekstra = "⚠️ keluar rentang" if p["keluar_rentang"] else f"fee ${p['fee']:.1f}"
+        baris.append(
+            f"• {html.escape(p['pasangan'])} · TVL {tvl_teks} · saldo ${p['saldo']:,.0f} · PnL {p['pnl_pct']:+.1f}% · {ekstra}"
+        )
+    if len(data["posisi"]) > 5:
+        baris.append(f"+{len(data['posisi']) - 5} lainnya")
+
+    tombol_url = [_btn(f"🌐 {p['pasangan'][:16]}", url=p["link"]) for p in tampil]
+    baris_btn = [tombol_url[i:i + 2] for i in range(0, len(tombol_url), 2)]
+    baris_btn.append([
+        _btn("🔄 Refresh", f"w:ref:{alamat}"),
+        _btn("🗑 Hapus", f"w:del:{alamat}"),
+        _btn("◀️ Kembali", "w:home"),
+    ])
+    return "\n".join(baris), _kb_inline(baris_btn)
+
+
+def _tambah_wallet_proses(kon, teks_input):
+    bagian = teks_input.strip().split(None, 1)
+    if not bagian:
+        return False, "Alamat wallet tidak boleh kosong."
+    alamat = bagian[0]
+    label = bagian[1].strip()[:20] if len(bagian) > 1 else ""
+    if not _RE_ALAMAT.match(alamat):
+        return False, "Alamat wallet tidak valid (harus base58 32-44 karakter)."
+    daftar = db.wallet_daftar(kon)
+    if any(row[0] == alamat for row in daftar):
+        return False, "Wallet sudah ada dalam daftar pantauan."
+    if len(daftar) >= config.WALLET_MAKS:
+        return False, f"Batas maksimal {config.WALLET_MAKS} wallet tercapai."
+
+    ok, msg_err, pool_awal = wallet.cek_wallet(alamat)
+    if not ok:
+        return False, msg_err
+    db.wallet_tambah(kon, alamat, label)
+    db.pos_ganti(kon, alamat, pool_awal)
+    catatan = "" if pool_awal else "\nCatatan: wallet belum memiliki posisi DLMM terbuka."
+    nama = html.escape(label) if label else _singkat_alamat(alamat)
+    return True, f"✅ Wallet <b>{nama}</b> ditambahkan (baseline {len(pool_awal)} posisi).{catatan}"
+
+
+def _cmd_wallet(kon, _status, _arg):
+    return _panel_wallet(kon)
+
+
+def _cmd_wallet_tambah(kon, _status, arg):
+    if not arg:
+        return "Pemakaian: /wallet_tambah &lt;alamat&gt; [label]", _kb_inline([[_btn("👛 Panel Wallet", "w:home")]])
+    ok, pesan = _tambah_wallet_proses(kon, " ".join(arg))
+    teks_panel, kb = _panel_wallet(kon)
+    if not ok:
+        return f"❌ {html.escape(pesan)}", kb
+    return f"{pesan}\n\n{teks_panel}", kb
+
+
+def _cmd_wallet_hapus(kon, _status, arg):
+    if not arg:
+        return "Pemakaian: /wallet_hapus &lt;alamat atau label&gt;", _kb_inline([[_btn("👛 Panel Wallet", "w:home")]])
+    kueri = " ".join(arg).strip()
+    daftar = db.wallet_daftar(kon)
+    cocok = [row for row in daftar if row[0] == kueri]
+    if not cocok:
+        cocok = [row for row in daftar if row[1] and row[1].lower() == kueri.lower()]
+    if not cocok:
+        _, kb = _panel_wallet(kon)
+        return f"❌ Wallet '{html.escape(kueri)}' tidak ditemukan.", kb
+    alamat, label, _ = cocok[0]
+    db.wallet_hapus(kon, alamat)
+    teks_panel, kb = _panel_wallet(kon)
+    return f"🗑 Wallet <b>{_label_wallet(alamat, label)}</b> dihapus.\n\n{teks_panel}", kb
+
+
 def _cmd_scan(kon, status, _arg):
-    jumlah, lolos, kandidat = siklus(kon, status=status)
+    selang_fn = (lambda: selang(kon, status)) if status.get("polling_aktif") else None
+    jumlah, lolos, kandidat = siklus(kon, status=status, selang=selang_fn)
     return (
         f"Scan selesai: {jumlah} pool SOL diperiksa, {lolos} tervalidasi, {kandidat} kandidat berpotensi.",
         _kb_scan(),
@@ -591,6 +752,9 @@ _PERINTAH = {
     "kandidat": _cmd_kandidat,
     "filter": _cmd_filter,
     "cek": _cmd_cek,
+    "wallet": _cmd_wallet,
+    "wallet_tambah": _cmd_wallet_tambah,
+    "wallet_hapus": _cmd_wallet_hapus,
     "scan": _cmd_scan,
 }
 
@@ -626,13 +790,34 @@ def _prompt_input_filter(kunci, pesan_error=None):
     return "\n".join(baris), markup
 
 
+def _prompt_input_wallet(pesan_error=None):
+    baris = []
+    if pesan_error:
+        baris.append(f"❌ {pesan_error}")
+    baris.extend([
+        "Kirim alamat wallet, boleh diikuti label (contoh: 4F2a... Whale A).",
+        "Ketik /batal untuk membatalkan.",
+    ])
+    markup = {
+        "force_reply": True,
+        "selective": True,
+        "input_field_placeholder": "Alamat wallet [label]",
+    }
+    return "\n".join(baris), markup
+
+
 def tangani_pesan(kon, status, teks):
+    sekarang = time.time()
     menunggu = status.get("menunggu")
-    if menunggu and time.time() > menunggu["kadaluarsa"]:
+    if menunggu and sekarang > menunggu["kadaluarsa"]:
         status["menunggu"] = None
         menunggu = None
-    if status.get("menunggu_cek") and time.time() > status["menunggu_cek"]:
+    if status.get("menunggu_cek") and sekarang > status["menunggu_cek"]:
         status["menunggu_cek"] = None
+    menunggu_w = status.get("menunggu_wallet")
+    if menunggu_w and sekarang > menunggu_w["kadaluarsa"]:
+        status["menunggu_wallet"] = None
+        menunggu_w = None
 
     if menunggu:
         if teks.lower() in ("/batal", "batal"):
@@ -652,6 +837,25 @@ def tangani_pesan(kon, status, teks):
             notify.kirim(f"✅ {diubah[0][0]} diperbarui menjadi {diubah[0][1]:g}.")
             return
         status["menunggu"] = None
+
+    if menunggu_w:
+        if teks.lower() in ("/batal", "batal"):
+            status["menunggu_wallet"] = None
+            notify.kirim("Tambah wallet dibatalkan.")
+            return
+        if teks not in _TOMBOL_TEKS and not teks.startswith("/"):
+            ok, pesan = _tambah_wallet_proses(kon, teks)
+            if not ok:
+                menunggu_w["kadaluarsa"] = time.time() + 120
+                prompt, markup = _prompt_input_wallet(pesan)
+                notify.kirim(prompt, reply_markup=markup)
+                return
+            status["menunggu_wallet"] = None
+            teks_panel, kb = _panel_wallet(kon)
+            notify.ubah_pesan(menunggu_w["chat_id"], menunggu_w["msg_id"], teks_panel, reply_markup=kb, parse_mode="HTML")
+            notify.kirim(pesan, parse_mode="HTML")
+            return
+        status["menunggu_wallet"] = None
 
     alamat = _ekstrak_alamat(teks)
     if status.get("menunggu_cek"):
@@ -677,20 +881,97 @@ def tangani_pesan(kon, status, teks):
     else:
         return
 
-    logging.info("Perintah Telegram diterima: %s", teks)
+    logging.info("Perintah Telegram diterima: /%s", cmd)
     if cmd == "start":
         notify.kirim(
             "Bot Screening LP Meteora aktif. Gunakan keyboard menu di bawah:",
             reply_markup=_REPLY_KEYBOARD,
         )
     balasan, markup = _jalankan_perintah(kon, status, cmd, arg)
-    notify.kirim(balasan, reply_markup=markup)
+    parse_mode = "HTML" if cmd.startswith("wallet") else None
+    notify.kirim(balasan, reply_markup=markup, parse_mode=parse_mode)
+
+
+def _tangani_callback_wallet(kon, status, event, data):
+    chat_id, msg_id = event["chat_id"], event["message_id"]
+    if data == "w:home":
+        notify.jawab_callback(event["id"])
+        teks, kb = _panel_wallet(kon)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data == "w:add":
+        status["menunggu"] = None
+        status["menunggu_cek"] = None
+        status["menunggu_wallet"] = {
+            "chat_id": chat_id,
+            "msg_id": msg_id,
+            "kadaluarsa": time.time() + 120,
+        }
+        notify.jawab_callback(event["id"], "Kirim alamat wallet")
+        prompt, markup = _prompt_input_wallet()
+        notify.kirim(prompt, chat_id=chat_id, reply_markup=markup)
+        return
+    if data == "w:notif":
+        lama = db.pengaturan_ambil(kon, "notif_wallet", 1) == 1
+        baru = 0.0 if lama else 1.0
+        db.pengaturan_simpan(kon, "notif_wallet", baru)
+        notify.jawab_callback(event["id"], f"Notifikasi wallet {'ON' if baru == 1.0 else 'OFF'}")
+        teks, kb = _panel_wallet(kon)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("w:del:ok:"):
+        alamat = data[9:]
+        if not _RE_ALAMAT.match(alamat):
+            notify.jawab_callback(event["id"], "Alamat tidak valid")
+            return
+        db.wallet_hapus(kon, alamat)
+        notify.jawab_callback(event["id"], "Wallet dihapus")
+        teks, kb = _panel_wallet(kon)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("w:del:"):
+        alamat = data[6:]
+        if not _RE_ALAMAT.match(alamat):
+            notify.jawab_callback(event["id"], "Alamat tidak valid")
+            return
+        cocok = [row for row in db.wallet_daftar(kon) if row[0] == alamat]
+        label = cocok[0][1] if cocok else ""
+        notify.jawab_callback(event["id"])
+        kb = _kb_inline([[_btn("✅ Ya", f"w:del:ok:{alamat}"), _btn("❌ Batal", f"w:open:{alamat}")]])
+        notify.ubah_pesan(
+            chat_id, msg_id,
+            f"Hapus wallet <b>{_label_wallet(alamat, label)}</b>?\n<code>{alamat}</code>",
+            reply_markup=kb, parse_mode="HTML",
+        )
+        return
+    if data.startswith(("w:open:", "w:ref:")):
+        refresh = data.startswith("w:ref:")
+        alamat = data[6:] if refresh else data[7:]
+        if not _RE_ALAMAT.match(alamat):
+            notify.jawab_callback(event["id"], "Alamat tidak valid")
+            return
+        notify.jawab_callback(event["id"], "Memuat kartu wallet...")
+        teks, kb = _kartu_wallet(kon, status, alamat, refresh=refresh)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    notify.jawab_callback(event["id"], "Tombol kedaluwarsa")
 
 
 def tangani_callback(kon, status, event):
     data = event["data"]
-    logging.info("Tombol inline ditekan: %s", data)
+    prefix = ":".join(data.split(":", 2)[:2]) if data.startswith("w:") else data
+    logging.info("Tombol inline ditekan: %s", prefix)
     chat_id, msg_id = event["chat_id"], event["message_id"]
+
+    if data == "m:home":
+        notify.jawab_callback(event["id"])
+        balasan, markup = _cmd_help(kon, status, [])
+        notify.ubah_pesan(chat_id, msg_id, balasan, reply_markup=markup)
+        return
+
+    if data.startswith("w:"):
+        _tangani_callback_wallet(kon, status, event, data)
+        return
 
     if data.startswith("fedit:"):
         kunci = data[6:]
@@ -698,6 +979,7 @@ def tangani_callback(kon, status, event):
             notify.jawab_callback(event["id"], "Filter tidak dikenal")
             return
         status["menunggu_cek"] = None
+        status["menunggu_wallet"] = None
         status["menunggu"] = {
             "kunci": kunci,
             "chat_id": chat_id,
@@ -755,21 +1037,89 @@ def tangani_callback(kon, status, event):
     notify.jawab_callback(event["id"], "Tombol tidak dikenal")
 
 
-def jeda_dengan_polling(kon, status, offset):
-    batas = time.time() + config.INTERVAL_DETIK
+def _proses_events(kon, status, events):
+    for ev in events:
+        if ev["jenis"] == "callback":
+            tangani_callback(kon, status, ev)
+        else:
+            tangani_pesan(kon, status, ev["teks"])
+
+
+def selang(kon, status):
+    """Proses tombol Telegram di sela siklus tanpa thread, paling sering tiap 3 detik."""
+    if not status.get("polling_aktif"):
+        return
+    sekarang = time.monotonic()
+    if sekarang - status.get("terakhir_selang", 0.0) < 3.0:
+        return
+    status["terakhir_selang"] = sekarang
+    events, offset, ok = notify.ambil_interaksi(status.get("offset"), timeout=0)
+    if ok:
+        status["offset"] = offset
+        _proses_events(kon, status, events)
+
+
+def siklus_wallet(kon, status, selang_fn=None):
+    """Periksa posisi terbuka baru tiap wallet terpantau dan kirim notifikasi."""
+    daftar = db.wallet_daftar(kon)
+    if not daftar:
+        return 0, 0
+
+    notif_on = db.pengaturan_ambil(kon, "notif_wallet", 1) == 1
+    mulai = time.monotonic()
+    indeks_tvl = {p["alamat"]: p["tvl"] for p in status.get("pools", [])}
+    anggaran = {"sisa": wallet.TVL_FALLBACK_MAKS}
+    diperiksa, notif_baru = 0, 0
+
+    for alamat, label, _ in daftar:
+        if selang_fn:
+            selang_fn()
+        if time.monotonic() - mulai >= config.SIKLUS_BATAS_DETIK:
+            logging.warning("siklus_wallet mencapai batas waktu %ds", config.SIKLUS_BATAS_DETIK)
+            break
+        terbuka, terpotong = wallet.posisi_terbuka(alamat)
+        if terbuka is None or terpotong:
+            continue
+        diperiksa += 1
+        lama = db.pos_ambil(kon, alamat)
+        sekarang = {p["pool"] for p in terbuka}
+        baru = [p for p in terbuka if p["pool"] not in lama]
+        gagal = set()
+
+        if baru and notif_on:
+            wr = wallet.hitung_winrate(wallet.posisi_tertutup(alamat))
+            nama = _label_wallet(alamat, label)
+            for p in baru:
+                tvl_teks = _fmt_usd_pendek(wallet.tvl_pool(p["pool"], indeks_tvl, anggaran))
+                teks = "\n".join([
+                    f"🆕 <b>Wallet {nama} membuka posisi</b>",
+                    f"{html.escape(p['pasangan'])} · TVL {tvl_teks} · saldo ${p['saldo']:,.0f}",
+                    f"Winrate wallet: {wr['teks']}",
+                ])
+                kb = _kb_inline([[
+                    _btn("🌐 Meteora", url=p["link"]),
+                    _btn("👛 Kartu wallet", f"w:open:{alamat}"),
+                ]])
+                if notify.kirim(teks, reply_markup=kb, parse_mode="HTML"):
+                    notif_baru += 1
+                else:
+                    gagal.add(p["pool"])
+
+        db.pos_ganti(kon, alamat, sekarang - gagal)
+    return diperiksa, notif_baru
+
+
+def jeda_dengan_polling(kon, status, sampai):
     while True:
-        sisa = batas - time.time()
+        sisa = sampai - time.monotonic()
         if sisa <= 0:
-            return offset
-        events, offset, ok = notify.ambil_interaksi(offset, timeout=min(15, max(1, int(sisa))))
+            return
+        events, offset, ok = notify.ambil_interaksi(status.get("offset"), timeout=min(15, max(1, int(sisa))))
         if not ok:
             time.sleep(min(10, max(1, sisa)))
             continue
-        for ev in events:
-            if ev["jenis"] == "callback":
-                tangani_callback(kon, status, ev)
-            else:
-                tangani_pesan(kon, status, ev["teks"])
+        status["offset"] = offset
+        _proses_events(kon, status, events)
 
 
 def main():
@@ -779,8 +1129,17 @@ def main():
         sys.exit("Isi TELEGRAM_TOKEN dan TELEGRAM_CHAT_ID di .env, atau pakai --once")
     kon = db.buka()
     db.muat_filter(kon)
-    status = {"mulai": time.time(), "siklus_terakhir": None, "jumlah_pool": 0, "jumlah_lolos": 0, "pools": []}
-    offset = None
+    status = {
+        "mulai": time.time(),
+        "siklus_terakhir": None,
+        "jumlah_pool": 0,
+        "jumlah_lolos": 0,
+        "pools": [],
+        "offset": None,
+        "polling_aktif": not uji,
+        "terakhir_selang": 0.0,
+        "scan_berjalan": False,
+    }
     if not uji:
         bot_id = config.TELEGRAM_TOKEN.split(":", 1)[0].strip()
         if str(config.TELEGRAM_CHAT_ID).strip() == bot_id:
@@ -795,15 +1154,28 @@ def main():
             notify.atur_menu_perintah(MENU_PERINTAH)
         else:
             logging.warning("Telegram tidak terhubung; periksa TELEGRAM_TOKEN di .env")
+    selang_fn = lambda: selang(kon, status)
+    jadwal_lp = 0.0
+    jadwal_wallet = 0.0
     try:
         while True:
-            try:
-                siklus(kon, uji, status=status)
-            except Exception:
-                logging.exception("siklus gagal")
+            sekarang = time.monotonic()
+            if sekarang >= jadwal_lp:
+                try:
+                    siklus(kon, uji, status=status, selang=selang_fn)
+                except Exception:
+                    logging.exception("siklus gagal")
+                jadwal_lp = time.monotonic() + config.INTERVAL_DETIK
             if uji:
                 break
-            offset = jeda_dengan_polling(kon, status, offset)
+            if sekarang >= jadwal_wallet:
+                try:
+                    siklus_wallet(kon, status, selang_fn=selang_fn)
+                except Exception:
+                    logging.exception("siklus_wallet gagal")
+                jadwal_wallet = time.monotonic() + config.WALLET_INTERVAL_DETIK
+            berikutnya = min(jadwal_lp, jadwal_wallet)
+            jeda_dengan_polling(kon, status, berikutnya)
     except KeyboardInterrupt:
         logging.info("bot dihentikan")
     finally:
