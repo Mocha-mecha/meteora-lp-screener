@@ -11,6 +11,8 @@ def buka(berkas=config.DB_FILE):
         CREATE INDEX IF NOT EXISTS idx_tvl ON tvl (pool, waktu);
         CREATE TABLE IF NOT EXISTS terkirim (pool TEXT PRIMARY KEY, waktu INTEGER);
         CREATE TABLE IF NOT EXISTS pengaturan (kunci TEXT PRIMARY KEY, nilai REAL);
+        CREATE TABLE IF NOT EXISTS wallet (alamat TEXT PRIMARY KEY, label TEXT, dibuat INTEGER);
+        CREATE TABLE IF NOT EXISTS wallet_pos (wallet TEXT, pool TEXT, PRIMARY KEY (wallet, pool));
     """)
     return kon
 
@@ -86,6 +88,53 @@ def simpan_filter(kon, kunci, nilai):
 def reset_filter(kon):
     """Hapus semua override filter di DB dan kembalikan ke default config.py."""
     with kon:
-        kon.execute("DELETE FROM pengaturan")
+        kon.execute("DELETE FROM pengaturan WHERE kunci != 'notif_wallet'")
     for kunci, nilai in config.FILTER_DEFAULT.items():
         _set_config(kunci, nilai)
+
+
+def pengaturan_ambil(kon, kunci, default=1.0):
+    baris = kon.execute("SELECT nilai FROM pengaturan WHERE kunci = ?", (kunci,)).fetchone()
+    return float(baris[0]) if baris is not None else float(default)
+
+
+def pengaturan_simpan(kon, kunci, nilai):
+    with kon:
+        kon.execute("INSERT OR REPLACE INTO pengaturan VALUES (?, ?)", (kunci, float(nilai)))
+
+
+def wallet_tambah(kon, alamat, label=""):
+    with kon:
+        kon.execute(
+            "INSERT INTO wallet (alamat, label, dibuat) VALUES (?, ?, ?)",
+            (alamat, label, int(time.time())),
+        )
+
+
+def wallet_hapus(kon, alamat):
+    with kon:
+        kon.execute("DELETE FROM wallet_pos WHERE wallet = ?", (alamat,))
+        hapus = kon.execute("DELETE FROM wallet WHERE alamat = ?", (alamat,)).rowcount
+    return hapus > 0
+
+
+def wallet_daftar(kon):
+    return kon.execute(
+        "SELECT alamat, label, dibuat FROM wallet ORDER BY dibuat ASC, alamat ASC"
+    ).fetchall()
+
+
+def pos_ambil(kon, wallet):
+    return {
+        row[0] for row in kon.execute("SELECT pool FROM wallet_pos WHERE wallet = ?", (wallet,)).fetchall()
+    }
+
+
+def pos_ganti(kon, wallet, set_pool):
+    with kon:
+        kon.execute("DELETE FROM wallet_pos WHERE wallet = ?", (wallet,))
+        if set_pool:
+            kon.executemany(
+                "INSERT INTO wallet_pos (wallet, pool) VALUES (?, ?)",
+                [(wallet, pool) for pool in set_pool],
+            )

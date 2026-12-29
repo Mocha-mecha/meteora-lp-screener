@@ -34,7 +34,7 @@ def _panggil(metode, payload=None, timeout=None):
         return None
 
 
-def kirim(teks, chat_id=None, reply_markup=None):
+def kirim(teks, chat_id=None, reply_markup=None, parse_mode=None):
     tujuan = chat_id or config.TELEGRAM_CHAT_ID
     potongan = [teks[i:i + _BATAS_TEKS] for i in range(0, len(teks), _BATAS_TEKS)] or [""]
     for idx, bagian in enumerate(potongan):
@@ -43,6 +43,8 @@ def kirim(teks, chat_id=None, reply_markup=None):
             "text": bagian,
             "disable_web_page_preview": True,
         }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         if reply_markup and idx == len(potongan) - 1:
             payload["reply_markup"] = reply_markup
         data = _panggil("sendMessage", payload)
@@ -51,16 +53,18 @@ def kirim(teks, chat_id=None, reply_markup=None):
     return True
 
 
-def ubah_pesan(chat_id, message_id, teks, reply_markup=None):
+def ubah_pesan(chat_id, message_id, teks, reply_markup=None, parse_mode=None):
     """Perbarui pesan inline di tempat; jika melebihi batas karakter, kirim pesan baru."""
     if len(teks) > _BATAS_TEKS:
-        return kirim(teks, chat_id=chat_id, reply_markup=reply_markup)
+        return kirim(teks, chat_id=chat_id, reply_markup=reply_markup, parse_mode=parse_mode)
     payload = {
         "chat_id": chat_id,
         "message_id": message_id,
         "text": teks,
         "disable_web_page_preview": True,
     }
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     if reply_markup:
         payload["reply_markup"] = reply_markup
     data = _panggil("editMessageText", payload)
@@ -82,8 +86,18 @@ def atur_menu_perintah(daftar):
     }))
 
 
+def _pengguna_berwenang(obj, chat_id, channel_post=False):
+    target_id = str(config.TELEGRAM_CHAT_ID).strip()
+    if chat_id != target_id:
+        return False
+    if channel_post or not config.TELEGRAM_ALLOWED_IDS:
+        return True
+    from_id = str((obj.get("from") or {}).get("id", "")).strip()
+    return from_id in config.TELEGRAM_ALLOWED_IDS
+
+
 def ambil_interaksi(offset=None, timeout=15):
-    """Ambil pesan teks & callback_query dari TELEGRAM_CHAT_ID. Kembalikan (event_list, next_offset, ok)."""
+    """Ambil pesan teks & callback_query dari TELEGRAM_CHAT_ID yang berwenang."""
     payload = {"timeout": timeout, "allowed_updates": ["message", "channel_post", "callback_query"]}
     if offset is not None:
         payload["offset"] = offset
@@ -94,14 +108,13 @@ def ambil_interaksi(offset=None, timeout=15):
     hasil = []
     next_offset = offset
     batas_waktu = time.time() - 300
-    target_id = str(config.TELEGRAM_CHAT_ID).strip()
     for upd in data.get("result", []):
         next_offset = upd["update_id"] + 1
         cb = upd.get("callback_query")
         if cb:
             msg = cb.get("message") or {}
             chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
-            if chat_id != target_id:
+            if not _pengguna_berwenang(cb, chat_id):
                 continue
             hasil.append({
                 "jenis": "callback",
@@ -112,17 +125,13 @@ def ambil_interaksi(offset=None, timeout=15):
             })
             continue
 
+        channel_post = "channel_post" in upd and "message" not in upd
         msg = upd.get("message") or upd.get("channel_post") or {}
         chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
         teks = (msg.get("text") or "").strip()
         if not teks:
             continue
-        if chat_id != target_id:
-            if teks.startswith("/") and chat_id:
-                logging.warning(
-                    "Perintah '%s' diabaikan: chat_id pengirim=%s, sedangkan TELEGRAM_CHAT_ID di .env=%s",
-                    teks, chat_id, target_id,
-                )
+        if not _pengguna_berwenang(msg, chat_id, channel_post=channel_post):
             continue
         if msg.get("date", 0) < batas_waktu:
             continue
