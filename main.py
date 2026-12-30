@@ -303,7 +303,7 @@ def siklus(kon, uji=False, status=None, selang=None):
             status["corong_pantau"] = corong_pantau
 
         logging.info(
-            "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi | PANTAU: %d dasar -> %d lol",
+            "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi | PANTAU: %d dasar -> %d lolos",
             len(pools), len(tervalidasi), len(kandidat), corong_pantau["dasar"], corong_pantau["lolos"],
         )
         for _, pool, pesan in sorted(tervalidasi, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):

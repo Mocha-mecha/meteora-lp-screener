@@ -16,6 +16,11 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 - **Pembeda Sinyal & Kandidat Berpotensi:**
   - `🚨 SINYAL LP [TERVALIDASI]`: pool yang lolos seluruh tahap screening.
   - `⚠️ KANDIDAT BERPOTENSI (BELUM TERVALIDASI)`: pool yang lolos filter awal (`cek_pool`) namun gagal di tahap lanjutan, lengkap dengan alasan gagalnya (deduplikasi terpisah agar tidak memblokir sinyal tervalidasi).
+- **Sinyal `👀 PANTAU` (Indikasi Akumulasi, Data Gratis):**
+  - Menandai pool yang lolos filter dasar (`SOL`, rentang `TVL`, `umur`, `bin step`, `is_blacklisted=false`) saat volume 15 menit melonjak (`>= 3.0x`), tekanan beli Jupiter dominan (`>= 1.2x`), harga 1j masih datar (`-10%` s/d `+5%`), holder naik (`>= 3%`), dan lolos keamanan RugCheck terkunci + `T10` stabil.
+  - **Batasan jujur:** tanpa data wallet/smart money, ini hanya **proksi** dari volume, arah transaksi, dan jumlah holder. Aktivitas bundler/insider bisa terlihat serupa, sehingga seluruh filter keamanan tetap wajib lolos.
+  - **Syarat riwayat ~1 jam:** kondisi lonjakan volume 15m, kenaikan holder, dan stabilitas T10 membutuhkan snapshot ~1 jam. Selama ~1 jam pertama sejak bot dinyalakan, sinyal `👀 PANTAU` belum aktif (status kesiapan terlihat di `/status`).
+  - Watchlist dapat dipantau & diatur langsung dari Telegram lewat `/pantau` dan `/pantau_atur` (preset `Longgar` / `Seimbang` / `Ketat`, tombol `➖`/`➕`, atau ketik angka).
 - **Pemantau Wallet LP (Meteora DLMM, Read-Only):**
   - Simpan hingga `20` alamat wallet Solana publik (tanpa private key/transaksi) via panel `/wallet`.
   - Menampilkan posisi terbuka (pasangan token, TVL, saldo USD, fee belum diklaim, PnL, status keluar rentang), winrate per pool tertutup 90 hari, dan tombol link langsung ke Meteora.
@@ -44,6 +49,7 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 | `notify.py` | Integrasi Telegram Bot API (`sendMessage`, `editMessageText`, `getUpdates`, `setMyCommands`) & hak akses |
 | `diagnosa.py` | Skrip pemeriksaan koneksi API, kecocokan satuan data, dan breakdown tahap filter |
 | `tests/test_wallet.py` | Unit test data tiruan (tanpa internet) untuk fitur wallet dan regresi screening LP |
+| `tests/test_pantau.py` | Unit test data tiruan (tanpa internet) untuk sinyal `👀 PANTAU` & pengaturan `/pantau_atur` |
 | `.env.example` | Template variabel environment rahasia |
 | `requirements.txt` | Daftar dependensi Python (`requests`, `python-dotenv`) |
 | `SPEC-bot-screening-LP.md` | Spesifikasi dasar kebutuhan bot |
@@ -173,6 +179,8 @@ Kirim `/start` di chat bot Anda untuk memunculkan **Reply Keyboard** dan menu **
 | `/wallet` | Buka panel pemantau wallet LP (daftar wallet, posisi terbuka, winrate, toggle notifikasi) |
 | `/wallet_tambah <alamat> [label]` | Tambah alamat wallet Solana untuk dipantau (maks 20 wallet) |
 | `/wallet_hapus <alamat\|label>` | Hapus wallet beserta riwayat posisinya dari pemantauan |
+| `/pantau` | Buka watchlist sinyal akumulasi `👀 PANTAU` & sakelar notifikasi |
+| `/pantau_atur` | Atur preset (`Longgar`/`Seimbang`/`Ketat`) dan ambang filter PANTAU + lihat corong siklus terakhir |
 | `/status` | Cek uptime, hasil siklus terakhir, jumlah snapshot TVL di DB, dan filter aktif |
 | `/ping` | Tes koneksi & latensi (ms) ke Meteora, Jupiter, RugCheck, dan Telegram |
 
@@ -196,6 +204,11 @@ Kirim `/start` di chat bot Anda untuk memunculkan **Reply Keyboard** dan menu **
 ---
 
 ## Riwayat Update
+
+### Sinyal `👀 PANTAU` (Indikasi Akumulasi)
+- Menambahkan deteksi proksi akumulasi (`checks.cek_pantau`, `checks.vol_jendela`, `checks.cek_dasar`) pada pipeline yang sama tanpa fetch daftar pool baru.
+- Menambahkan snapshot `snap_token` & `snap_vol` serta watchlist `pantau` di `db.py`.
+- Menambahkan panel `/pantau` dan pengaturan interaktif `/pantau_atur` (preset, `➖`/`➕`, ketik angka via Force Reply, serta corong siklus terakhir).
 
 ### `v0.2.0` — Pemantau Wallet LP Meteora DLMM
 - Menambahkan [wallet.py](wallet.py) dan panel `/wallet` (`/wallet_tambah`, `/wallet_hapus`, tombol inline `👛 Wallet`) untuk memantau hingga 20 wallet Solana publik (read-only).

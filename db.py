@@ -208,18 +208,25 @@ def simpan_snap_pantau(kon, pools, waktu=None):
 
 
 def isi_snap_t10(kon, mint, t10, waktu=None):
-    """Isi nilai t10 pada snapshot token siklus ini hanya ketika RugCheck dipanggil."""
-    sekarang = int(waktu if waktu is not None else time.time())
-    baris = kon.execute(
-        "SELECT waktu FROM snap_token WHERE mint = ? ORDER BY waktu DESC LIMIT 1", (mint,)
-    ).fetchone()
+    """Isi nilai t10 pada snapshot token; jika waktu diberi, isi tepat di timestamp tersebut."""
     with kon:
+        if waktu is not None:
+            w = int(waktu)
+            kon.execute(
+                "INSERT OR IGNORE INTO snap_token (mint, waktu, holders, t10) VALUES (?, ?, NULL, ?)",
+                (mint, w, float(t10)),
+            )
+            kon.execute("UPDATE snap_token SET t10 = ? WHERE mint = ? AND waktu = ?", (float(t10), mint, w))
+            return
+        baris = kon.execute(
+            "SELECT waktu FROM snap_token WHERE mint = ? ORDER BY waktu DESC LIMIT 1", (mint,)
+        ).fetchone()
         if baris:
             kon.execute("UPDATE snap_token SET t10 = ? WHERE mint = ? AND waktu = ?", (float(t10), mint, baris[0]))
         else:
             kon.execute(
                 "INSERT OR REPLACE INTO snap_token (mint, waktu, holders, t10) VALUES (?, ?, NULL, ?)",
-                (mint, sekarang, float(t10)),
+                (mint, int(time.time()), float(t10)),
             )
 
 
