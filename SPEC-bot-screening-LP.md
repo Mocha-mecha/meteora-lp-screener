@@ -92,7 +92,13 @@ Urutan cek: harga dulu, RugCheck terakhir. Berhenti di kriteria pertama yang gag
 - Menampilkan posisi terbuka (pool, pasangan token, TVL, saldo USD, fee belum diklaim, PnL, keluar rentang), winrate per pool tertutup (jendela 90 hari), dan link ke `app.meteora.ag/dlmm/<pool>`.
 - Polling otomatis tiap 300 detik untuk mengirim notifikasi saat wallet membuka posisi di pool baru (hanya jika `notif_wallet` aktif; gagal API tidak mengubah `wallet_pos`).
 
-## 10. Selesai jika
+## 10. Sinyal 👀 PANTAU (indikasi akumulasi, data gratis)
+
+- Menandai pool yang lolos filter dasar (`SOL`, rentang `TVL`, `umur`, `bin step`, `is_blacklisted=false`) dengan indikasi akumulasi: harga 1j datar (`-10%` s/d `+5%`), lonjakan volume 15m (`>= 3x` rata-rata 1j sebelumnya), rasio beli/jual Jupiter (`>= 1.2x`), kenaikan holder 1j (`>= 3%`), dan keamanan RugCheck terkunci + T10 naik maks `1.0` poin.
+- Catatan jujur: tanpa data wallet/smart money, ini hanya proksi dari volume, arah transaksi, dan holder.
+- Butuh snapshot ~1 jam sebelum sinyal PANTAU aktif. Ambang dapat diatur dari Telegram (`/pantau_atur`), kecuali aturan keamanan RugCheck yang terkunci.
+
+## 11. Selesai jika
 
 - [ ] `python main.py --once` menampilkan pool lolos dan alasan pool yang gagal
 - [ ] Satuan `fee_tvl_ratio` dan `created_at` sudah dicocokkan dengan data asli
