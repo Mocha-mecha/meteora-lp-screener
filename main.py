@@ -24,6 +24,8 @@ MENU_PERINTAH = [
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("wallet", "Pantau posisi & winrate wallet LP"),
+    ("pantau", "Watchlist sinyal akumulasi PANTAU"),
+    ("pantau_atur", "Atur parameter filter PANTAU"),
     ("scan", "Jalankan screening siklus sekarang"),
 ]
 
@@ -62,7 +64,7 @@ def _bangun_pesan(judul, pool, catatan, bintang=0, gagal=None):
     return "\n".join(baris)
 
 
-def periksa(kon, pool):
+def periksa(kon, pool, jup_cache=None, rug_cache=None):
     """Kembalikan (tervalidasi, bintang, pesan) jika lolos cek_pool, None jika gagal cek_pool."""
     ok_pool, alasan_pool = checks.cek_pool(pool)
     if not ok_pool:
@@ -86,7 +88,13 @@ def periksa(kon, pool):
         return kandidat_gagal("TVL stabil", alasan)
     catatan.append(alasan)
 
-    token = jupiter.ambil_token(pool["mint"])
+    mint = pool["mint"]
+    if jup_cache is not None and mint in jup_cache:
+        token = jup_cache[mint]
+    else:
+        token = jupiter.ambil_token(mint)
+        if jup_cache is not None:
+            jup_cache[mint] = token
     ok, alasan = checks.cek_harga(token)
     if not ok:
         return kandidat_gagal("Harga Jupiter", alasan)
@@ -97,7 +105,15 @@ def periksa(kon, pool):
         return kandidat_gagal("Anti PvP", alasan)
     catatan.append(alasan)
 
-    ok, alasan = checks.cek_rug(rugcheck.ambil_laporan(pool["mint"]), pool)
+    if rug_cache is not None and mint in rug_cache:
+        laporan = rug_cache[mint]
+    else:
+        laporan = rugcheck.ambil_laporan(mint)
+        if rug_cache is not None:
+            rug_cache[mint] = laporan
+    ok, alasan, t10 = checks.audit_rug(laporan, pool)
+    if t10 is not None:
+        db.isi_snap_t10(kon, mint, t10)
     if not ok:
         return kandidat_gagal("RugCheck", alasan)
     catatan.append(alasan)
@@ -116,6 +132,131 @@ def _kirim_sekali(kon, kunci, pool, pesan, uji):
         db.tandai_dikirim(kon, kunci)
 
 
+def _evaluasi_watchlist_pantau(kon, pools_sol, tervalidasi_set, param_pantau, rug_cache, rug_sisa, uji=False):
+    sekarang = time.time()
+    indeks = {p["alamat"]: p for p in pools_sol}
+    ttl_detik = param_pantau["ttl"] * 3600
+
+    for w_pool, w_mint, w_simbol, w_masuk in db.pantau_daftar(kon):
+        if sekarang - w_masuk > ttl_detik:
+            db.pantau_hapus(kon, w_pool)
+            continue
+        if w_pool in tervalidasi_set:
+            continue
+        pool = indeks.get(w_pool)
+        if not pool:
+            continue
+
+        ok_tvl, alasan_tvl = checks.cek_tvl_stabil(pool, db.riwayat_tvl(kon, w_pool))
+        gagal_keamanan = None if ok_tvl else alasan_tvl
+        if gagal_keamanan is None:
+            laporan = rug_cache.get(w_mint)
+            if laporan is None and w_mint not in rug_cache and rug_sisa["sisa"] > 0:
+                rug_sisa["sisa"] -= 1
+                laporan = rugcheck.ambil_laporan(w_mint)
+                rug_cache[w_mint] = laporan
+            if laporan is not None:
+                ok_rug, alasan_rug, t10 = checks.audit_rug(laporan, pool)
+                if t10 is not None:
+                    db.isi_snap_t10(kon, w_mint, t10)
+                if not ok_rug and (
+                    "authority" in alasan_rug or "danger" in alasan_rug or "skor RugCheck" in alasan_rug
+                ):
+                    gagal_keamanan = alasan_rug
+
+        if gagal_keamanan:
+            db.pantau_hapus(kon, w_pool)
+            if not uji and db.pengaturan_ambil(kon, "notif_pantau", 1) == 1:
+                notify.kirim(
+                    f"❌ Keluar dari pantau: <b>{html.escape(w_simbol)}</b> · {html.escape(gagal_keamanan)}",
+                    parse_mode="HTML",
+                )
+
+    db.pantau_pangkas(kon, int(param_pantau["maks"]))
+
+
+def _evaluasi_pantau(kon, pools_dasar, tervalidasi_set, param_pantau, jup_cache, rug_cache, rug_sisa, uji=False, selang=None):
+    mulai = time.monotonic()
+    jup_sisa = config.PANTAU_JUPITER_MAKS
+    corong = {"dasar": len(pools_dasar), "volume": 0, "holder": 0, "harga": 0, "beli_jual": 0, "lolos": 0}
+    notif_on = db.pengaturan_ambil(kon, "notif_pantau", 1) == 1
+    sekarang = time.time()
+
+    for pool in pools_dasar:
+        if selang:
+            selang()
+        if time.monotonic() - mulai >= config.SIKLUS_BATAS_DETIK:
+            break
+
+        alamat = pool["alamat"]
+        mint = pool["mint"]
+        if (not uji and db.sudah_dikirim(kon, f"pantau:{alamat}")) or db.pantau_ambil(kon, alamat) is not None:
+            continue
+        if not uji and (alamat in tervalidasi_set or db.sudah_dikirim(kon, alamat)):
+            continue
+
+        riw = db.riwayat_pantau(kon, alamat, mint, sekarang=sekarang)
+        ok_v, _, info_v = checks.cek_pantau_volume(pool, riw["vol"], param=param_pantau, sekarang=sekarang)
+        if not ok_v:
+            continue
+        corong["volume"] += 1
+
+        ok_h, _, info_h = checks.cek_pantau_holder(pool, riw["token"], param=param_pantau, sekarang=sekarang)
+        if not ok_h:
+            continue
+        corong["holder"] += 1
+
+        if mint not in jup_cache:
+            if jup_sisa <= 0:
+                continue
+            jup_sisa -= 1
+            jup_cache[mint] = jupiter.ambil_token(mint)
+        jup_data = jup_cache[mint]
+
+        ok_hg, _, info_hg = checks.cek_pantau_harga(jup_data, param=param_pantau)
+        if not ok_hg:
+            continue
+        corong["harga"] += 1
+
+        ok_bj, _, info_bj = checks.cek_pantau_beli_jual(jup_data, param=param_pantau)
+        if not ok_bj:
+            continue
+        corong["beli_jual"] += 1
+
+        if mint not in rug_cache:
+            if rug_sisa["sisa"] <= 0:
+                continue
+            rug_sisa["sisa"] -= 1
+            rug_cache[mint] = rugcheck.ambil_laporan(mint)
+        laporan = rug_cache[mint]
+
+        ok_r, _, t10_baru = checks.cek_pantau_rug(laporan, pool, riw["token"], param=param_pantau, sekarang=sekarang)
+        if t10_baru is not None:
+            db.isi_snap_t10(kon, mint, t10_baru, waktu=sekarang)
+        if not ok_r:
+            continue
+
+        corong["lolos"] += 1
+        db.pantau_tambah(kon, alamat, mint, pool["simbol"], maks=int(param_pantau["maks"]), waktu=sekarang)
+        teks = "\n".join([
+            "👀 <b>PANTAU: indikasi akumulasi</b>",
+            f"{html.escape(pool['nama'])} · TVL {_fmt_usd_pendek(pool['tvl'])}",
+            f"Harga 1j: {info_hg['harga_1j']:+.1f}% · Volume 15m: {info_v['vol_x']:.1f}x · Beli/Jual: {info_bj['beli_jual']:.1f}x",
+            f"Holder: {info_h['holder_naik']:+.1f}% (1j) · T10: stabil",
+            "⚠️ Proksi dari volume dan arah transaksi, bukan data wallet.",
+        ])
+        if uji:
+            print(teks, end="\n\n")
+        elif notif_on:
+            kb = _kb_inline([
+                [_btn("🌐 Meteora", url=f"https://app.meteora.ag/dlmm/{alamat}"), _btn("📊 Detail", f"cek:{alamat}")],
+                [_btn("🗑 Hapus dari pantau", f"p:del:{alamat}")],
+            ])
+            if notify.kirim(teks, reply_markup=kb, parse_mode="HTML"):
+                db.tandai_dikirim(kon, f"pantau:{alamat}")
+    return corong
+
+
 def siklus(kon, uji=False, status=None, selang=None):
     if status is not None and status.get("scan_berjalan"):
         return status.get("jumlah_pool", 0), status.get("jumlah_lolos", 0), status.get("jumlah_kandidat", 0)
@@ -124,13 +265,18 @@ def siklus(kon, uji=False, status=None, selang=None):
     try:
         pools = _ambil_pools_sol()
         db.simpan_tvl(kon, pools)
+        pools_dasar = [p for p in pools if checks.cek_dasar(p)[0]]
+        db.simpan_snap_pantau(kon, pools_dasar)
+        param_pantau = db.pantau_param_ambil(kon)
+        jup_cache, rug_cache = {}, {}
+        rug_sisa = {"sisa": config.PANTAU_RUG_MAKS}
 
         tervalidasi, kandidat = [], []
         for pool in pools:
             if selang:
                 selang()
             try:
-                hasil = periksa(kon, pool)
+                hasil = periksa(kon, pool, jup_cache=jup_cache, rug_cache=rug_cache)
             except Exception:
                 logging.exception("error pada pool %s", pool["alamat"])
                 continue
@@ -142,16 +288,23 @@ def siklus(kon, uji=False, status=None, selang=None):
             else:
                 kandidat.append((pool["fee_tvl_30m"], pool, pesan))
 
+        tervalidasi_set = {p["alamat"] for _, p, _ in tervalidasi}
+        _evaluasi_watchlist_pantau(kon, pools, tervalidasi_set, param_pantau, rug_cache, rug_sisa, uji=uji)
+        corong_pantau = _evaluasi_pantau(
+            kon, pools_dasar, tervalidasi_set, param_pantau, jup_cache, rug_cache, rug_sisa, uji=uji, selang=selang,
+        )
+
         if status is not None:
             status["siklus_terakhir"] = time.time()
             status["jumlah_pool"] = len(pools)
             status["jumlah_lolos"] = len(tervalidasi)
             status["jumlah_kandidat"] = len(kandidat)
             status["pools"] = pools
+            status["corong_pantau"] = corong_pantau
 
         logging.info(
-            "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi",
-            len(pools), len(tervalidasi), len(kandidat),
+            "%d pool SOL diperiksa, %d tervalidasi, %d kandidat berpotensi | PANTAU: %d dasar -> %d lol",
+            len(pools), len(tervalidasi), len(kandidat), corong_pantau["dasar"], corong_pantau["lolos"],
         )
         for _, pool, pesan in sorted(tervalidasi, key=lambda item: (item[0], item[1]["alamat"]), reverse=True):
             _kirim_sekali(kon, pool["alamat"], pool, pesan, uji)
@@ -194,9 +347,9 @@ _REPLY_KEYBOARD = {
     "keyboard": [
         [{"text": "🔍 Scan Sekarang"}, {"text": "🔥 Trending"}],
         [{"text": "🎯 Kandidat"}, {"text": "🔎 Cek Pool"}],
-        [{"text": "⚙️ Filter"}, {"text": "👛 Wallet"}],
-        [{"text": "📊 Status"}, {"text": "🌐 Tes Jaringan"}],
-        [{"text": "❓ Bantuan"}],
+        [{"text": "⚙️ Filter"}, {"text": "👀 Pantau"}],
+        [{"text": "👛 Wallet"}, {"text": "📊 Status"}],
+        [{"text": "🌐 Tes Jaringan"}, {"text": "❓ Bantuan"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -208,6 +361,7 @@ _TOMBOL_TEKS = {
     "🎯 Kandidat": "kandidat",
     "🔎 Cek Pool": "cek",
     "⚙️ Filter": "filter",
+    "👀 Pantau": "pantau",
     "👛 Wallet": "wallet",
     "📊 Status": "status",
     "🌐 Tes Jaringan": "ping",
@@ -235,8 +389,9 @@ def _kb_menu():
     return _kb_inline([
         [_btn("🔍 Scan", "cmd:scan"), _btn("🔥 Trending", "cmd:trending")],
         [_btn("🎯 Kandidat", "cmd:kandidat"), _btn("🔎 Cek Pool", "cmd:cek")],
-        [_btn("⚙️ Filter", "cmd:filter"), _btn("👛 Wallet", "w:home")],
-        [_btn("📊 Status", "cmd:status"), _btn("🌐 Tes Jaringan", "cmd:ping")],
+        [_btn("⚙️ Filter", "cmd:filter"), _btn("👀 Pantau", "p:home")],
+        [_btn("👛 Wallet", "w:home"), _btn("📊 Status", "cmd:status")],
+        [_btn("🌐 Tes Jaringan", "cmd:ping")],
     ])
 
 
@@ -389,6 +544,7 @@ def _cmd_status(kon, status, _arg):
         f"Uptime: {uptime}",
         f"Siklus terakhir: {terakhir}",
         f"DB TVL: {ringkas['baris_tvl']:,} baris ({ringkas['pool_unik']} pool) | riwayat {status_tvl}",
+        f"Pantau: {len(db.pantau_daftar(kon))} watchlist · riwayat siap: {'ya' if db.pantau_siap(kon) else 'tidak'}",
         f"Notif terkirim: {ringkas['terkirim_baru']} ({config.KIRIM_ULANG_JAM}j terakhir) / {ringkas['terkirim_total']} total",
         f"Filter: TVL ${config.TVL_MIN:,.0f}-${config.TVL_MAX:,.0f} | MCap >= ${config.MCAP_MIN:,.0f} | fee30 >= {config.FEE_TVL_30M_MIN:g}% | vol >= {config.VOLUME_TVL_MIN:g}x | bin {config.BIN_STEP_MIN}-{config.BIN_STEP_MAX}",
     ])
@@ -734,6 +890,148 @@ def _cmd_wallet_hapus(kon, _status, arg):
     return f"🗑 Wallet <b>{_label_wallet(alamat, label)}</b> dihapus.\n\n{teks_panel}", kb
 
 
+_PANTAU_ARAH = {
+    "hmin": "Turunkan = lebih longgar untuk token yang sedang koreksi.",
+    "hmaks": "Naikkan = lebih longgar, toleransi kenaikan harga lebih besar.",
+    "volx": "Naikkan = lebih ketat, notifikasi lebih sedikit.",
+    "bj": "Naikkan = lebih ketat, butuh tekanan beli lebih dominan.",
+    "hold": "Naikkan = lebih ketat, butuh pertumbuhan holder lebih besar.",
+    "t10": "Turunkan = lebih ketat terhadap kenaikan top 10 holder.",
+    "ttl": "Naikkan = token bertahan lebih lama di watchlist.",
+    "maks": "Naikkan = kapasitas watchlist lebih besar.",
+}
+
+
+def _preset_pantau_aktif(param):
+    for nama, nilai_preset in config.PANTAU_PRESET.items():
+        if all(abs(param[k] - float(v)) < 1e-9 for k, v in nilai_preset.items()):
+            return nama
+    return None
+
+
+def _panel_pantau(kon):
+    daftar = db.pantau_daftar(kon)
+    param = db.pantau_param_ambil(kon)
+    notif_on = db.pengaturan_ambil(kon, "notif_pantau", 1) == 1
+    baris = [f"👀 <b>Watchlist PANTAU ({len(daftar)}/{int(param['maks'])})</b>"]
+    if not daftar:
+        baris.append("Watchlist kosong. Token akumulasi akan muncul di sini otomatis.")
+
+    tombol = []
+    for pool, _mint, simbol, masuk in daftar[:8]:
+        umur_m = max(0, int((time.time() - masuk) / 60))
+        tombol.append([_btn(f"👀 {simbol[:12]} · {_singkat_alamat(pool)} ({umur_m}m)", f"p:open:{pool}")])
+    tombol.append([
+        _btn("⚙️ Atur", "ps:home"),
+        _btn(f"🔔 Notifikasi: {'ON' if notif_on else 'OFF'}", "p:notif"),
+    ])
+    tombol.append([_btn("◀️ Kembali", "m:home"), _btn("🏠 Menu", "m:home")])
+    return "\n".join(baris), _kb_inline(tombol)
+
+
+def _kartu_pantau(kon, status, alamat):
+    item = db.pantau_ambil(kon, alamat)
+    if not item:
+        teks, kb = _panel_pantau(kon)
+        return "Pool tidak ditemukan di watchlist.\n\n" + teks, kb
+    _, mint, simbol, masuk = item
+    pool_mem = next((p for p in status.get("pools", []) if p["alamat"] == alamat), None)
+    tvl_teks = _fmt_usd_pendek(pool_mem["tvl"]) if pool_mem else "-"
+    umur_m = max(0, int((time.time() - masuk) / 60))
+    teks = "\n".join([
+        f"👀 <b>{html.escape(simbol)}</b>",
+        f"Pool: <code>{alamat}</code>",
+        f"Mint: <code>{mint}</code>",
+        f"TVL: {tvl_teks} · Di watchlist: {umur_m} menit",
+    ])
+    kb = _kb_inline([
+        [_btn("🌐 Meteora", url=f"https://app.meteora.ag/dlmm/{alamat}"), _btn("📊 Detail", f"cek:{alamat}")],
+        [_btn("🗑 Hapus", f"p:del:{alamat}"), _btn("◀️ Kembali", "p:home")],
+    ])
+    return teks, kb
+
+
+def _layar_atur_pantau(kon, status):
+    param = db.pantau_param_ambil(kon)
+    aktif = _preset_pantau_aktif(param)
+    label_preset = aktif.capitalize() if aktif else "Kustom"
+    corong = status.get("corong_pantau")
+    if corong:
+        teks_corong = (
+            f"{corong['dasar']} dasar → {corong['volume']} volume → {corong['holder']} holder → "
+            f"{corong['harga']} harga → {corong['beli_jual']} beli/jual → {corong['lolos']} lolos"
+        )
+    else:
+        teks_corong = "belum ada siklus"
+
+    teks = "\n".join([
+        "⚙️ <b>Filter PANTAU</b>",
+        f"Preset: <b>{label_preset}</b>",
+        "",
+        f"Harga 1j: {param['hmin']:g}% s/d {param['hmaks']:+g}%",
+        f"Volume: ≥ {param['volx']:g}x · Beli/Jual: ≥ {param['bj']:g}x",
+        f"Holder: ≥ {param['hold']:+g}% · T10 naik maks: {param['t10']:g} poin",
+        f"Watchlist: {int(param['ttl'])} jam, maks {int(param['maks'])}",
+        "",
+        f"Siklus terakhir: {teks_corong}",
+    ])
+
+    def btn_preset(kode, nama):
+        awalan = "✅ " if aktif == kode else ""
+        return _btn(f"{awalan}{nama}", f"ps:pre:{kode}")
+
+    kb = _kb_inline([
+        [btn_preset("longgar", "Longgar"), btn_preset("seimbang", "Seimbang"), btn_preset("ketat", "Ketat")],
+        [_btn("Harga min", "ps:p:hmin"), _btn("Harga maks", "ps:p:hmaks")],
+        [_btn("Volume", "ps:p:volx"), _btn("Beli/Jual", "ps:p:bj")],
+        [_btn("Holder", "ps:p:hold"), _btn("T10", "ps:p:t10")],
+        [_btn("Masa watchlist", "ps:p:ttl"), _btn("Maks watchlist", "ps:p:maks")],
+        [_btn("↩️ Reset semua", "ps:reset"), _btn("◀️ Kembali", "p:home")],
+    ])
+    return teks, kb
+
+
+def _layar_param_pantau(kon, kode):
+    param = db.pantau_param_ambil(kon)
+    _, label, bawaan, bawah, atas, _, satuan = config.PANTAU_PARAM[kode]
+    sekarang = param[kode]
+    teks = "\n".join([
+        f"<b>{html.escape(label)}</b>",
+        f"Sekarang: <b>{sekarang:g}{satuan}</b> (bawaan {bawaan:g}{satuan}, rentang {bawah:g}-{atas:g}{satuan})",
+        _PANTAU_ARAH[kode],
+    ])
+    kb = _kb_inline([
+        [_btn("➖", f"ps:-:{kode}"), _btn("➕", f"ps:+:{kode}")],
+        [_btn("✍️ Ketik angka", f"ps:set:{kode}"), _btn("↩️ Bawaan", f"ps:def:{kode}")],
+        [_btn("◀️ Kembali", "ps:home")],
+    ])
+    return teks, kb
+
+
+def _validasi_pantau_nilai(kon, kode, raw_teks):
+    _, label, _, bawah, atas, _, satuan = config.PANTAU_PARAM[kode]
+    s = str(raw_teks).strip().replace(",", ".").replace("%", "").replace("x", "").replace("X", "")
+    try:
+        nilai = float(s)
+    except ValueError:
+        return None, f"Input tidak valid. Masukkan angka dalam rentang {bawah:g} s/d {atas:g} {satuan}."
+    if not math.isfinite(nilai) or not (bawah <= nilai <= atas):
+        return None, f"Nilai {label} harus dalam rentang {bawah:g} s/d {atas:g} {satuan}."
+    param = db.pantau_param_ambil(kon)
+    param[kode] = nilai
+    if param["hmin"] >= param["hmaks"]:
+        return None, "Harga min harus lebih kecil dari Harga maks."
+    return nilai, None
+
+
+def _cmd_pantau(kon, _status, _arg):
+    return _panel_pantau(kon)
+
+
+def _cmd_pantau_atur(kon, status, _arg):
+    return _layar_atur_pantau(kon, status)
+
+
 def _cmd_scan(kon, status, _arg):
     selang_fn = (lambda: selang(kon, status)) if status.get("polling_aktif") else None
     jumlah, lolos, kandidat = siklus(kon, status=status, selang=selang_fn)
@@ -755,6 +1053,8 @@ _PERINTAH = {
     "wallet": _cmd_wallet,
     "wallet_tambah": _cmd_wallet_tambah,
     "wallet_hapus": _cmd_wallet_hapus,
+    "pantau": _cmd_pantau,
+    "pantau_atur": _cmd_pantau_atur,
     "scan": _cmd_scan,
 }
 
@@ -806,6 +1106,24 @@ def _prompt_input_wallet(pesan_error=None):
     return "\n".join(baris), markup
 
 
+def _prompt_input_pantau(kode, pesan_error=None):
+    _, label, _, bawah, atas, _, satuan = config.PANTAU_PARAM[kode]
+    baris = []
+    if pesan_error:
+        baris.append(f"❌ {html.escape(pesan_error)}")
+    baris.extend([
+        f"Ketik angka baru untuk <b>{html.escape(label)}</b>.",
+        f"Rentang diizinkan: {bawah:g} s/d {atas:g} {satuan}",
+        "Ketik /batal untuk membatalkan.",
+    ])
+    markup = {
+        "force_reply": True,
+        "selective": True,
+        "input_field_placeholder": f"{bawah:g} - {atas:g}",
+    }
+    return "\n".join(baris), markup
+
+
 def tangani_pesan(kon, status, teks):
     sekarang = time.time()
     menunggu = status.get("menunggu")
@@ -818,6 +1136,10 @@ def tangani_pesan(kon, status, teks):
     if menunggu_w and sekarang > menunggu_w["kadaluarsa"]:
         status["menunggu_wallet"] = None
         menunggu_w = None
+    menunggu_p = status.get("menunggu_pantau")
+    if menunggu_p and sekarang > menunggu_p["kadaluarsa"]:
+        status["menunggu_pantau"] = None
+        menunggu_p = None
 
     if menunggu:
         if teks.lower() in ("/batal", "batal"):
@@ -857,6 +1179,28 @@ def tangani_pesan(kon, status, teks):
             return
         status["menunggu_wallet"] = None
 
+    if menunggu_p:
+        if teks.lower() in ("/batal", "batal"):
+            status["menunggu_pantau"] = None
+            notify.kirim("Edit parameter PANTAU dibatalkan.")
+            return
+        if teks not in _TOMBOL_TEKS and not teks.startswith("/"):
+            kode = menunggu_p["kode"]
+            nilai, err = _validasi_pantau_nilai(kon, kode, teks)
+            if err:
+                menunggu_p["kadaluarsa"] = time.time() + 120
+                prompt, markup = _prompt_input_pantau(kode, err)
+                notify.kirim(prompt, reply_markup=markup, parse_mode="HTML")
+                return
+            db.pantau_param_set(kon, kode, nilai)
+            if kode == "maks":
+                db.pantau_pangkas(kon, int(nilai))
+            status["menunggu_pantau"] = None
+            teks_layar, kb = _layar_param_pantau(kon, kode)
+            notify.kirim(teks_layar, reply_markup=kb, parse_mode="HTML")
+            return
+        status["menunggu_pantau"] = None
+
     alamat = _ekstrak_alamat(teks)
     if status.get("menunggu_cek"):
         if teks.lower() in ("/batal", "batal"):
@@ -888,7 +1232,7 @@ def tangani_pesan(kon, status, teks):
             reply_markup=_REPLY_KEYBOARD,
         )
     balasan, markup = _jalankan_perintah(kon, status, cmd, arg)
-    parse_mode = "HTML" if cmd.startswith("wallet") else None
+    parse_mode = "HTML" if cmd.startswith(("wallet", "pantau")) else None
     notify.kirim(balasan, reply_markup=markup, parse_mode=parse_mode)
 
 
@@ -957,9 +1301,156 @@ def _tangani_callback_wallet(kon, status, event, data):
     notify.jawab_callback(event["id"], "Tombol kedaluwarsa")
 
 
+def _tangani_callback_pantau(kon, status, event, data):
+    chat_id, msg_id = event["chat_id"], event["message_id"]
+    if data == "p:home":
+        notify.jawab_callback(event["id"])
+        teks, kb = _panel_pantau(kon)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data == "p:notif":
+        lama = db.pengaturan_ambil(kon, "notif_pantau", 1) == 1
+        baru = 0.0 if lama else 1.0
+        db.pengaturan_simpan(kon, "notif_pantau", baru)
+        notify.jawab_callback(event["id"], f"Notifikasi PANTAU {'ON' if baru == 1.0 else 'OFF'}")
+        teks, kb = _panel_pantau(kon)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("p:open:"):
+        alamat = data[7:]
+        if not _RE_ALAMAT.match(alamat):
+            notify.jawab_callback(event["id"], "Alamat tidak valid")
+            return
+        notify.jawab_callback(event["id"])
+        teks, kb = _kartu_pantau(kon, status, alamat)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("p:del:"):
+        alamat = data[6:]
+        if not _RE_ALAMAT.match(alamat):
+            notify.jawab_callback(event["id"], "Alamat tidak valid")
+            return
+        db.pantau_hapus(kon, alamat)
+        notify.jawab_callback(event["id"], "Dihapus dari pantau")
+        teks, kb = _panel_pantau(kon)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    notify.jawab_callback(event["id"], "Tombol kedaluwarsa")
+
+
+def _tangani_callback_pantau_atur(kon, status, event, data):
+    chat_id, msg_id = event["chat_id"], event["message_id"]
+    if data == "ps:home":
+        notify.jawab_callback(event["id"])
+        teks, kb = _layar_atur_pantau(kon, status)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("ps:pre:"):
+        nama = data[7:]
+        if nama not in config.PANTAU_PRESET:
+            notify.jawab_callback(event["id"], "Preset tidak dikenal")
+            return
+        for k, v in config.PANTAU_PRESET[nama].items():
+            db.pantau_param_set(kon, k, v)
+        notify.jawab_callback(event["id"], f"Preset {nama.capitalize()} aktif")
+        teks, kb = _layar_atur_pantau(kon, status)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data == "ps:reset":
+        notify.jawab_callback(event["id"])
+        kb = _kb_inline([[_btn("✅ Ya", "ps:reset:ok"), _btn("❌ Batal", "ps:home")]])
+        notify.ubah_pesan(
+            chat_id, msg_id,
+            "Reset semua filter PANTAU ke bawaan (Seimbang)?",
+            reply_markup=kb, parse_mode="HTML",
+        )
+        return
+    if data == "ps:reset:ok":
+        db.pantau_param_reset(kon)
+        param = db.pantau_param_ambil(kon)
+        db.pantau_pangkas(kon, int(param["maks"]))
+        notify.jawab_callback(event["id"], "Semua filter PANTAU direset")
+        teks, kb = _layar_atur_pantau(kon, status)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("ps:p:"):
+        kode = data[5:]
+        if kode not in config.PANTAU_PARAM:
+            notify.jawab_callback(event["id"], "Parameter tidak dikenal")
+            return
+        notify.jawab_callback(event["id"])
+        teks, kb = _layar_param_pantau(kon, kode)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith(("ps:-:", "ps:+:")):
+        tanda = -1 if data.startswith("ps:-:") else 1
+        kode = data[5:]
+        if kode not in config.PANTAU_PARAM:
+            notify.jawab_callback(event["id"], "Parameter tidak dikenal")
+            return
+        param = db.pantau_param_ambil(kon)
+        _, label, _, bawah, atas, langkah, satuan = config.PANTAU_PARAM[kode]
+        lama = param[kode]
+        baru = round(max(bawah, min(atas, lama + tanda * langkah)), 4)
+        if abs(baru - lama) < 1e-9:
+            notify.jawab_callback(event["id"], "Sudah di batas")
+            return
+        param[kode] = baru
+        if param["hmin"] >= param["hmaks"]:
+            notify.jawab_callback(event["id"], "Harga min harus lebih kecil dari Harga maks")
+            return
+        db.pantau_param_set(kon, kode, baru)
+        if kode == "maks":
+            db.pantau_pangkas(kon, int(baru))
+        notify.jawab_callback(event["id"], f"{label}: {baru:g}{satuan}")
+        teks, kb = _layar_param_pantau(kon, kode)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("ps:def:"):
+        kode = data[7:]
+        if kode not in config.PANTAU_PARAM:
+            notify.jawab_callback(event["id"], "Parameter tidak dikenal")
+            return
+        param = db.pantau_param_ambil(kon)
+        _, label, bawaan, _, _, _, satuan = config.PANTAU_PARAM[kode]
+        if abs(param[kode] - bawaan) < 1e-9:
+            notify.jawab_callback(event["id"], "Sudah di bawaan")
+            return
+        param[kode] = bawaan
+        if param["hmin"] >= param["hmaks"]:
+            notify.jawab_callback(event["id"], "Harga min harus lebih kecil dari Harga maks")
+            return
+        db.pantau_param_reset(kon, kode)
+        if kode == "maks":
+            db.pantau_pangkas(kon, int(bawaan))
+        notify.jawab_callback(event["id"], f"{label}: {bawaan:g}{satuan}")
+        teks, kb = _layar_param_pantau(kon, kode)
+        notify.ubah_pesan(chat_id, msg_id, teks, reply_markup=kb, parse_mode="HTML")
+        return
+    if data.startswith("ps:set:"):
+        kode = data[7:]
+        if kode not in config.PANTAU_PARAM:
+            notify.jawab_callback(event["id"], "Parameter tidak dikenal")
+            return
+        status["menunggu"] = None
+        status["menunggu_cek"] = None
+        status["menunggu_wallet"] = None
+        status["menunggu_pantau"] = {
+            "kode": kode,
+            "chat_id": chat_id,
+            "msg_id": msg_id,
+            "kadaluarsa": time.time() + 120,
+        }
+        notify.jawab_callback(event["id"], "Ketik angka baru")
+        prompt, markup = _prompt_input_pantau(kode)
+        notify.kirim(prompt, chat_id=chat_id, reply_markup=markup, parse_mode="HTML")
+        return
+    notify.jawab_callback(event["id"], "Tombol kedaluwarsa")
+
+
 def tangani_callback(kon, status, event):
     data = event["data"]
-    prefix = ":".join(data.split(":", 2)[:2]) if data.startswith("w:") else data
+    prefix = ":".join(data.split(":", 2)[:2]) if data.startswith(("w:", "p:", "ps:")) else data
     logging.info("Tombol inline ditekan: %s", prefix)
     chat_id, msg_id = event["chat_id"], event["message_id"]
 
@@ -973,6 +1464,14 @@ def tangani_callback(kon, status, event):
         _tangani_callback_wallet(kon, status, event, data)
         return
 
+    if data.startswith("ps:"):
+        _tangani_callback_pantau_atur(kon, status, event, data)
+        return
+
+    if data.startswith("p:"):
+        _tangani_callback_pantau(kon, status, event, data)
+        return
+
     if data.startswith("fedit:"):
         kunci = data[6:]
         if kunci not in config.FILTER_KUNCI:
@@ -980,6 +1479,7 @@ def tangani_callback(kon, status, event):
             return
         status["menunggu_cek"] = None
         status["menunggu_wallet"] = None
+        status["menunggu_pantau"] = None
         status["menunggu"] = {
             "kunci": kunci,
             "chat_id": chat_id,
