@@ -146,10 +146,10 @@ def _rug_summary(report, pool_address=None):
     high_risk = bool(danger or mint_auth or freeze_auth or
                      (score is not None and score >= 50))
     concentration = metrics_complete and (top10 > 30 or dev > 10 or insider > 25)
-    if score is None or not metrics_complete:
-        lines.append("Kesimpulan: data tidak lengkap; token tidak boleh dianggap aman.")
-    elif high_risk or concentration:
+    if high_risk or concentration:
         lines.append("Kesimpulan: ditemukan indikator risiko tinggi/perlu perhatian.")
+    elif score is None or not metrics_complete:
+        lines.append("Kesimpulan: data tidak lengkap; token tidak boleh dianggap aman.")
     elif warn:
         lines.append("Kesimpulan: ada indikator peringatan; perlu pemeriksaan manual.")
     else:
@@ -279,6 +279,9 @@ def handle_callback(kon, event):
 
 
 def handle_input(kon, teks):
+    if teks.split(maxsplit=1)[0].split("@")[0].lower() == "/main-wallet":
+        _save_setting(kon, "pending", "")
+        return None
     pending = _setting(kon, "pending")
     if not pending:
         return None
@@ -385,12 +388,6 @@ def monitor(kon):
             )
         if level <= previous_level:
             continue
-        # Persist level before network notification to prevent repeated alerts on API errors.
-        with kon:
-            kon.execute(
-                "UPDATE mw_price_state SET alert_level=? WHERE wallet=? AND pool=?",
-                (level, wallet, pool_address),
-            )
         rug = _rug_check(kon, mint, wallet, pool_address,
                          trigger="price_warning" if level == 1 else "price_critical",
                          drawdown=round(drawdown, 2))
@@ -407,6 +404,13 @@ def monitor(kon):
         )
         try:
             import notify
-            notify.kirim(message)
+            terkirim = notify.kirim(message)
         except Exception:
             logging.exception("Main Wallet: gagal mengirim alert.")
+            terkirim = False
+        if terkirim:
+            with kon:
+                kon.execute(
+                    "UPDATE mw_price_state SET alert_level=? WHERE wallet=? AND pool=?",
+                    (level, wallet, pool_address),
+                )
