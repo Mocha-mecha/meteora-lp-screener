@@ -53,6 +53,7 @@ def _ensure(kon):
         CREATE TABLE IF NOT EXISTS lpmon_alert (
             alert_key TEXT PRIMARY KEY, last_sent INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS lpmon_settings (kunci TEXT PRIMARY KEY, nilai TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lpmon_token_behavior (
             mint TEXT PRIMARY KEY, ts INTEGER NOT NULL,
             creator_pct REAL, insider_pct REAL
@@ -64,6 +65,49 @@ def _ensure(kon):
             kon.execute(f"ALTER TABLE lpmon_snapshot ADD COLUMN {name} REAL")
     kon.commit()
 
+
+def muat_pengaturan(kon):
+    _ensure(kon)
+    rows = dict(kon.execute("SELECT kunci, nilai FROM lpmon_settings").fetchall())
+    if "wallet" in rows:
+        config.WALLET_ADDRESS = str(rows["wallet"] or "").strip()
+    for key, attr in (("warn", "LPMON_DROP_WARN"), ("critical", "LPMON_DROP_CRITICAL")):
+        if key in rows:
+            setattr(config, attr, float(rows[key]))
+    return pengaturan(kon)
+
+
+def _save_setting(kon, key, value):
+    _ensure(kon)
+    with kon:
+        kon.execute("INSERT OR REPLACE INTO lpmon_settings(kunci, nilai) VALUES (?, ?)", (key, str(value)))
+
+
+def set_wallet(kon, wallet):
+    wallet = (wallet or "").strip()
+    _save_setting(kon, "wallet", wallet)
+    config.WALLET_ADDRESS = wallet
+    return wallet
+
+
+def set_threshold(kon, key, value):
+    limits = {"warn": (5.0, 90.0, "LPMON_DROP_WARN"), "critical": (10.0, 95.0, "LPMON_DROP_CRITICAL")}
+    if key not in limits:
+        raise ValueError("Ambang tidak dikenal.")
+    low, high, attr = limits[key]
+    number = float(value)
+    if not low <= number <= high:
+        raise ValueError(f"Ambang {key} harus antara {low:g}% dan {high:g}%.")
+    other = config.LPMON_DROP_CRITICAL if key == "warn" else config.LPMON_DROP_WARN
+    if (key == "warn" and number >= other) or (key == "critical" and number <= other):
+        raise ValueError("Ambang WARNING harus lebih kecil daripada CRITICAL.")
+    _save_setting(kon, key, number)
+    setattr(config, attr, number)
+    return number
+
+
+def pengaturan(kon):
+    return {"wallet": config.WALLET_ADDRESS, "warn": config.LPMON_DROP_WARN, "critical": config.LPMON_DROP_CRITICAL}
 
 def _portfolio(wallet):
     return _pages("/portfolio/open", {"user": wallet}, "pools")
