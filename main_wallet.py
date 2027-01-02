@@ -2,8 +2,7 @@
 import logging
 import re
 import time
-from urllib.parse import urlencode
-
+import checks
 import config
 import net
 import rugcheck
@@ -87,7 +86,7 @@ def _sol_price(pool):
     return (1.0 / price) if x_is_sol else price
 
 
-def _rug_summary(report):
+def _rug_summary(report, pool_address=None):
     if not isinstance(report, dict) or not isinstance(report.get("token"), dict):
         return None, "Data RugCheck tidak tersedia atau formatnya tidak valid."
     token = report["token"]
@@ -108,6 +107,10 @@ def _rug_summary(report):
         f"Risiko danger: {', '.join(danger) if danger else 'tidak ditemukan pada data'}",
         f"Risiko warning: {', '.join(warn) if warn else 'tidak ditemukan pada data'}",
     ]
+    if pool_address:
+        passed, reason = checks.cek_rug(report, {"alamat": pool_address})
+        verdict = "LOLOS ambang filter" if passed else "PERLU PERHATIAN"
+        lines.append(f"Screening holder/insider: {verdict} ({reason})")
     if score is None:
         lines.append("Kesimpulan: data tidak lengkap; token tidak boleh dianggap aman.")
     elif danger or mint_auth or freeze_auth:
@@ -121,7 +124,7 @@ def _rug_summary(report):
 
 def _rug_check(kon, mint, wallet=None, pool=None, trigger="manual", drawdown=None):
     report = rugcheck.ambil_laporan(mint)
-    summary, error = _rug_summary(report)
+    summary, error = _rug_summary(report, pool)
     result = summary if summary else f"GAGAL: {error}"
     with kon:
         kon.execute(
@@ -137,15 +140,20 @@ def _fmt_money(value):
     return f"${n:,.2f}" if n is not None else "N/A"
 
 
+def _fmt_sol(value):
+    n = _num(value)
+    return f"{n:,.4f} SOL" if n is not None else "N/A"
+
+
 def _portfolio_text(data):
     total = data.get("total") or {}
     return "\n".join([
         "MAIN WALLET — Overview",
         f"Total posisi terbuka: {data.get('totalPositions', 0)}",
         f"Pool aktif: {data.get('totalCount', 0)}",
-        f"Balance aktif: {_fmt_money(total.get('balances'))} | {_fmt_money(total.get('balancesSol'))} SOL",
-        f"PnL: {_fmt_money(total.get('pnl'))} | {_fmt_money(total.get('pnlSol'))} SOL",
-        f"Unclaimed fees: {_fmt_money(total.get('unclaimedFees'))} | {_fmt_money(total.get('unclaimedFeesSol'))} SOL",
+        f"Balance aktif: {_fmt_money(total.get('balances'))} | {_fmt_sol(total.get('balancesSol'))}",
+        f"PnL: {_fmt_money(total.get('pnl'))} | {_fmt_sol(total.get('pnlSol'))}",
+        f"Unclaimed fees: {_fmt_money(total.get('unclaimedFees'))} | {_fmt_sol(total.get('unclaimedFeesSol'))}",
         f"Harga SOL referensi: {_fmt_money(data.get('solPrice'))}",
         "",
         "Catatan: PnL mengikuti data agregat Meteora, bukan perhitungan buatan bot.",
@@ -227,7 +235,7 @@ def handle_callback(kon, event):
             for p in rows[:15]:
                 lines.append(
                     f"• {p.get('tokenX','?')}/{p.get('tokenY','?')} | "
-                    f"PnL {_fmt_money(p.get('pnl'))} / {_fmt_money(p.get('pnlSol'))} SOL | "
+                    f"PnL {_fmt_money(p.get('pnl'))} / {_fmt_sol(p.get('pnlSol'))} | "
                     f"{'OUT OF RANGE' if p.get('outOfRange') else 'IN RANGE'}\n"
                     f"  Pool: {p.get('poolAddress','N/A')}"
                 )
@@ -246,12 +254,14 @@ def handle_input(kon, teks):
     if pending == "wallet":
         wallet = teks.strip()
         if not WALLET_RE.fullmatch(wallet):
+            _save_setting(kon, "pending", "wallet")
             return "Alamat wallet tidak valid. Kirim alamat public Solana (Base58), atau /batal.", None
         _save_setting(kon, "wallet", wallet)
         return f"Main Wallet berhasil disimpan: {wallet}\nWallet Tracking lama tidak berubah.", _menu(kon)[1]
     if pending == "mint":
         mint = teks.strip()
         if not WALLET_RE.fullmatch(mint):
+            _save_setting(kon, "pending", "mint")
             return "Mint address tidak valid. Kirim alamat mint Solana, atau /batal.", None
         result = _rug_check(kon, mint, trigger="manual")
         return f"RUG CHECK — {mint}\n{result}", _menu(kon)[1]
@@ -260,13 +270,19 @@ def handle_input(kon, teks):
         try:
             warning, critical = (float(v) for v in parts)
         except (ValueError, TypeError):
+            _save_setting(kon, "pending", "threshold")
             return "Format tidak valid. Contoh: 30 50", None
         if len(parts) != 2 or not (5 <= warning < critical <= 90):
+            _save_setting(kon, "pending", "threshold")
             return "Batas tidak valid. Gunakan WARNING 5–89 dan CRITICAL lebih besar, maksimal 90.", None
         _save_setting(kon, "warning_pct", warning)
         _save_setting(kon, "critical_pct", critical)
         return f"Price warning disimpan: -{warning:g}% / -{critical:g}%.", _menu(kon)[1]
     return "Input tidak dikenali.", _menu(kon)[1]
+
+
+def _alert_level(drawdown, warning, critical):
+    return 2 if drawdown >= critical else 1 if drawdown >= warning else 0
 
 
 def monitor(kon):
@@ -310,6 +326,14 @@ def monitor(kon):
             continue
         baseline, previous_level = row
         drawdown = max(0.0, (baseline - price) / baseline * 100)
+        # Keep a high-water baseline; a fresh high starts a new reference point.
+        if price > baseline:
+            with kon:
+                kon.execute(
+                    "UPDATE mw_price_state SET baseline=?,current=?,alert_level=0,updated_at=? "
+                    "WHERE wallet=? AND pool=?", (price, price, now, wallet, pool_address)
+                )
+            continue
         # Reset episode only after recovery to within 10% of its baseline.
         if drawdown <= 10 and previous_level:
             with kon:
@@ -318,7 +342,7 @@ def monitor(kon):
                     "WHERE wallet=? AND pool=?", (price, price, now, wallet, pool_address)
                 )
             continue
-        level = 2 if drawdown >= critical else 1 if drawdown >= warning else 0
+        level = _alert_level(drawdown, warning, critical)
         with kon:
             kon.execute(
                 "UPDATE mw_price_state SET current=?,updated_at=? WHERE wallet=? AND pool=?",
