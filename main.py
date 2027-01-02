@@ -25,6 +25,7 @@ MENU_PERINTAH = [
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("wallet", "Pantau posisi & winrate wallet LP"),
+    ("mainaddress", "Menu Main Wallet (overview, pool & Rug Check)"),
     ("pantau", "Watchlist sinyal akumulasi PANTAU"),
     ("pantau_atur", "Atur parameter filter PANTAU"),
     ("scan", "Jalankan screening siklus sekarang"),
@@ -365,7 +366,7 @@ _TOMBOL_TEKS = {
     "⚙️ Filter": "filter",
     "👀 Pantau": "pantau",
     "👛 Wallet": "wallet",
-    "💼 Main Wallet": "main-wallet",
+    "💼 Main Wallet": "mainaddress",
     "📊 Status": "status",
     "🌐 Tes Jaringan": "ping",
     "❓ Bantuan": "help",
@@ -519,7 +520,6 @@ def _kb_filter():
 def _cmd_help(_kon, _status, _arg):
     baris = ["Perintah Bot Screening LP Meteora:"]
     baris.extend(f"/{cmd} - {desc}" for cmd, desc in MENU_PERINTAH)
-    baris.append("/main-wallet - Overview, pool, dan Rug Check wallet utama")
     baris.append("\nGunakan tombol di bawah atau ketik /start untuk menu keyboard.")
     return "\n".join(baris), _kb_menu()
 
@@ -1059,6 +1059,7 @@ _PERINTAH = {
     "filter": _cmd_filter,
     "cek": _cmd_cek,
     "wallet": _cmd_wallet,
+    "mainaddress": _cmd_main_wallet,
     "main-wallet": _cmd_main_wallet,
     "wallet_tambah": _cmd_wallet_tambah,
     "wallet_hapus": _cmd_wallet_hapus,

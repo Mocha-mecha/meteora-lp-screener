@@ -25,7 +25,7 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
   - Simpan hingga `20` alamat wallet Solana publik (tanpa private key/transaksi) via panel `/wallet`.
   - Menampilkan posisi terbuka (pasangan token, TVL, saldo USD, fee belum diklaim, PnL, status keluar rentang), winrate per pool tertutup 90 hari, dan tombol link langsung ke Meteora.
   - Polling otomatis tiap `300` detik untuk mengirim notifikasi saat wallet membuka posisi di pool baru (bisa ON/OFF dari panel wallet).
-- **Main Wallet (`/main-wallet`, Read-Only & Terisolasi):**
+- **Main Wallet (`/mainAddress`, Read-Only & Terisolasi):**
   - Menyimpan 1 alamat wallet pribadi terpisah dari daftar `/wallet` (`mw_settings`, `mw_price_state`, `mw_rug_history`).
   - Menampilkan Overview/PnL agregat Meteora, pool aktif (`IN RANGE` / `OUT OF RANGE`), Rug Check manual per mint beserta riwayatnya, dan peringatan penurunan harga meme/SOL (`WARNING` / `CRITICAL` yang dapat diatur).
 - **Kontrol Telegram Lengkap:**
@@ -184,7 +184,7 @@ Kirim `/start` di chat bot Anda untuk memunculkan **Reply Keyboard** dan menu **
 | `/wallet` | Buka panel pemantau wallet LP (daftar wallet, posisi terbuka, winrate, toggle notifikasi) |
 | `/wallet_tambah <alamat> [label]` | Tambah alamat wallet Solana untuk dipantau (maks 20 wallet) |
 | `/wallet_hapus <alamat\|label>` | Hapus wallet beserta riwayat posisinya dari pemantauan |
-| `/main-wallet` | Buka menu Main Wallet (Overview/PnL, Pool Aktif, Rug Check, Price Warning) |
+| `/mainAddress` (di menu `/` tampil `/mainaddress`) | Buka menu Main Wallet (Overview/PnL, Pool Aktif, Rug Check, Price Warning) |
 | `/pantau` | Buka watchlist sinyal akumulasi `👀 PANTAU` & sakelar notifikasi |
 | `/pantau_atur` | Atur preset (`Longgar`/`Seimbang`/`Ketat`) dan ambang filter PANTAU + lihat corong siklus terakhir |
 | `/status` | Cek uptime, hasil siklus terakhir, jumlah snapshot TVL di DB, dan filter aktif |

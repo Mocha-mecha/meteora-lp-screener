@@ -235,7 +235,7 @@ def _menu(kon):
 
 def handle_command(kon, args):
     if args:
-        return "Gunakan /main-wallet tanpa argumen untuk membuka menu.", None
+        return "Gunakan /mainAddress tanpa argumen untuk membuka menu.", None
     return _menu(kon)
 
 

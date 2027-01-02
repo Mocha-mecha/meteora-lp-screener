@@ -123,13 +123,19 @@ class MainWalletTests(unittest.TestCase):
     def test_main_wallet_is_registered_as_single_new_command(self):
         conn = db.buka(":memory:")
         main_wallet.init_db(conn)
-        text, markup = main._jalankan_perintah(conn, {}, "main-wallet", [])
+        text, markup = main._jalankan_perintah(conn, {}, "mainaddress", [])
         self.assertIn("MAIN WALLET", text)
         self.assertIn("mw:overview", str(markup))
-        self.assertIn("main-wallet", main._PERINTAH)
-        self.assertNotIn("main-wallet", [cmd for cmd, _ in main.MENU_PERINTAH])
+        self.assertIn("mainaddress", main._PERINTAH)
+        self.assertIn("mainaddress", [cmd for cmd, _ in main.MENU_PERINTAH])
+        for cmd, _ in main.MENU_PERINTAH:
+            self.assertRegex(cmd, r"^[a-z0-9_]{1,32}$")
         help_text, _ = main._cmd_help(conn, {}, [])
-        self.assertIn("/main-wallet", help_text)
+        self.assertIn("/mainaddress", help_text)
+        with patch.object(notify, "kirim") as mock_kirim:
+            main.tangani_pesan(conn, {}, "/mainAddress")
+            self.assertTrue(mock_kirim.called)
+            self.assertIn("MAIN WALLET", mock_kirim.call_args.args[0])
         conn.close()
 
 
