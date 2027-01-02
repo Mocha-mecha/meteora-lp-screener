@@ -23,6 +23,7 @@ MENU_PERINTAH = [
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("scan", "Jalankan screening siklus sekarang"),
+    ("positions", "Lihat posisi LP wallet Anda beserta PnL dan fee"),
 ]
 
 
@@ -575,6 +576,10 @@ def _cmd_filter(kon, _status, arg):
     return "\n".join(pesan), _kb_filter()
 
 
+def _cmd_positions(kon, _status, _arg):
+    return position_monitor.laporan(kon), _kb_menu()
+
+
 def _cmd_scan(kon, status, _arg):
     jumlah, lolos, kandidat = siklus(kon, status=status)
     return (
@@ -593,6 +598,7 @@ _PERINTAH = {
     "filter": _cmd_filter,
     "cek": _cmd_cek,
     "scan": _cmd_scan,
+    "positions": _cmd_positions,
 }
 
 
