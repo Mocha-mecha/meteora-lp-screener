@@ -120,7 +120,7 @@ def _snapshot(kon, pool, state, pair_price):
         (pool, now, pair_price, tvl, sol_reserve, volume_24h, fees_24h, tvl_sol, volume_tvl, fee_tvl),
     )
     kon.execute("DELETE FROM lpmon_snapshot WHERE ts < ?", (now - 7 * 86400,))
-    return now, sol_reserve, volume_24h, fees_24h
+    return now, sol_reserve, volume_tvl, fee_tvl
 
 
 def _risk_signals(kon, pool, now, tvl, sol_reserve, volume_24h, fees_24h, blacklisted):
@@ -319,12 +319,12 @@ def siklus(kon):
                 logging.warning("LP monitor: data tidak lengkap untuk pool %s", pool)
                 continue
             pair_price, meme_mint = _pair_price_sol(state)
-            now, sol_reserve, volume, fees = _snapshot(
+            now, sol_reserve, volume_tvl, fee_tvl = _snapshot(
                 kon, pool, state, pair_price
             )
             risk = _risk_signals(
                 kon, pool, now, _num(state.get("tvl")), sol_reserve,
-                volume, fees, bool(state.get("is_blacklisted")),
+                volume_tvl, fee_tvl, bool(state.get("is_blacklisted")),
             )
             risk.extend(_token_behavior(kon, meme_mint))
             if risk:
