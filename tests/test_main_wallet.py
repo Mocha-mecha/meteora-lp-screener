@@ -69,6 +69,15 @@ class MainWalletTests(unittest.TestCase):
             "token_y": {"address": main_wallet.SOL_MINT},
         }))
 
+    def test_incomplete_rugcheck_data_is_not_reported_as_safe(self):
+        summary, error = main_wallet._rug_summary({
+            "token": {"supply": 1_000_000, "mintAuthority": None, "freezeAuthority": None},
+            "risks": [],
+        })
+        self.assertIsNone(error)
+        self.assertIn("data tidak lengkap", summary.lower())
+        self.assertNotIn("bukan jaminan aman", summary.lower())
+
     def test_alert_thresholds_and_escalation(self):
         self.assertEqual(main_wallet._alert_level(29.9, 30, 50), 0)
         self.assertEqual(main_wallet._alert_level(30, 30, 50), 1)
