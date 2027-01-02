@@ -25,7 +25,6 @@ MENU_PERINTAH = [
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("wallet", "Pantau posisi & winrate wallet LP"),
-    ("main-wallet", "Overview, pool, dan Rug Check wallet utama"),
     ("scan", "Jalankan screening siklus sekarang"),
 ]
 
@@ -363,6 +362,7 @@ def _kb_filter():
 def _cmd_help(_kon, _status, _arg):
     baris = ["Perintah Bot Screening LP Meteora:"]
     baris.extend(f"/{cmd} - {desc}" for cmd, desc in MENU_PERINTAH)
+    baris.append("/main-wallet - Overview, pool, dan Rug Check wallet utama")
     baris.append("\nGunakan tombol di bawah atau ketik /start untuk menu keyboard.")
     return "\n".join(baris), _kb_menu()
 
