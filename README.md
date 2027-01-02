@@ -30,6 +30,7 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 | `checks.py` | Seluruh fungsi logika filter pool, TVL stabil, harga, anti-PvP, RugCheck, dan bintang |
 | `jupiter.py` | Pengambilan data harga & umur token dari Jupiter API |
 | `rugcheck.py` | Pengambilan laporan keamanan token dari RugCheck API |
+| `position_monitor.py` | Monitor posisi DLMM wallet, PnL SOL/USD, fee, range, drawdown meme/SOL, dan sinyal perilaku pool |
 | `net.py` | HTTP client (`requests.Session`), retry/rate-limit handling, dan cek latensi |
 | `db.py` | Penyimpanan SQLite (`bot.db`) untuk snapshot TVL, riwayat notifikasi, dan override filter |
 | `notify.py` | Integrasi Telegram Bot API (`sendMessage`, `editMessageText`, `getUpdates`, `setMyCommands`) |
@@ -77,6 +78,30 @@ Bot Python satu-proses untuk memantau pool **Meteora DLMM** berpasangan **SOL**,
 > **Keamanan:** File `.env`, `bot.db`, `bot.log`, `.venv/`, dan `__pycache__/` sudah otomatis dikecualikan di `.gitignore` agar token, chat ID, dan log lokal Anda tidak ikut terpublikasi ke GitHub.
 
 ---
+
+## LP Position & Slow-Rug Monitor (opsional)
+
+Fitur ini memantau posisi DLMM yang dimiliki wallet publik Anda. Monitor bersifat **read-only**: tidak meminta private key/seed phrase dan tidak melakukan transaksi.
+
+1. Tambahkan wallet address publik ke `.env`:
+   ```env
+   WALLET_ADDRESS=AlamatWalletSolanaAnda
+   ```
+2. Restart bot. Jika `WALLET_ADDRESS` kosong, fitur ini nonaktif dan screening lama tetap berjalan.
+3. Ketik `/positions` di Telegram untuk melihat posisi terbuka, PnL SOL/USD, fee yang belum diklaim dan fee all-time, range, serta status in-range.
+4. Monitor otomatis berjalan terpisah setiap 300 detik.
+
+Ambang awal di `config.py`:
+- Meme/SOL turun 30%: WARNING.
+- Meme/SOL turun 50%: CRITICAL.
+- TVL (dinormalisasi ke SOL) turun 30% dari puncak 6 jam.
+- Cadangan SOL turun 35% dari puncak 6 jam.
+- Rasio volume/TVL atau fee/TVL turun menjadi 25% dari snapshot tertinggi.
+- Cooldown peringatan perilaku: 30 menit.
+
+**Catatan baseline:** jika posisi sudah terbuka sebelum monitor pertama kali diaktifkan, baseline harga adalah harga saat pertama kali terdeteksi, bukan harga entry historis. Drawdown 30%/50% berlaku terhadap baseline tersebut. Pastikan bot sudah mengamati posisi sebelum mengandalkan ambang ini.
+
+**Interpretasi risiko:** TVL dan cadangan SOL dapat berubah karena swap, pergerakan harga, serta komposisi bin; bukan bukti tunggal liquidity withdrawal atau rug pull. Peringatan ini adalah indikator untuk pemeriksaan manual. Data creator/insider hanya dapat dipakai jika tersedia dan tervalidasi; monitor ini belum melacak transfer antar-wallet atau membuktikan hubungan wallet.
 
 ## Cara Menjalankan
 
