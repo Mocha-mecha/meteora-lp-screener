@@ -106,6 +106,10 @@ def set_threshold(kon, key, value):
     return number
 
 
+def pengaturan_runtime():
+    return {"wallet": config.WALLET_ADDRESS, "warn": config.LPMON_DROP_WARN, "critical": config.LPMON_DROP_CRITICAL}
+
+
 def pengaturan(kon):
     return {"wallet": config.WALLET_ADDRESS, "warn": config.LPMON_DROP_WARN, "critical": config.LPMON_DROP_CRITICAL}
 
