@@ -13,6 +13,7 @@ import meteora
 import net
 import notify
 import rugcheck
+import main_wallet
 import wallet
 
 MENU_PERINTAH = [
@@ -24,6 +25,7 @@ MENU_PERINTAH = [
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("wallet", "Pantau posisi & winrate wallet LP"),
+    ("main-wallet", "Overview, pool, dan Rug Check wallet utama"),
     ("scan", "Jalankan screening siklus sekarang"),
 ]
 
@@ -707,6 +709,10 @@ def _cmd_wallet(kon, _status, _arg):
     return _panel_wallet(kon)
 
 
+def _cmd_main_wallet(kon, _status, arg):
+    return main_wallet.handle_command(kon, arg)
+
+
 def _cmd_wallet_tambah(kon, _status, arg):
     if not arg:
         return "Pemakaian: /wallet_tambah &lt;alamat&gt; [label]", _kb_inline([[_btn("👛 Panel Wallet", "w:home")]])
@@ -753,6 +759,7 @@ _PERINTAH = {
     "filter": _cmd_filter,
     "cek": _cmd_cek,
     "wallet": _cmd_wallet,
+    "main-wallet": _cmd_main_wallet,
     "wallet_tambah": _cmd_wallet_tambah,
     "wallet_hapus": _cmd_wallet_hapus,
     "scan": _cmd_scan,
@@ -856,6 +863,11 @@ def tangani_pesan(kon, status, teks):
             notify.kirim(pesan, parse_mode="HTML")
             return
         status["menunggu_wallet"] = None
+
+    mw_reply = main_wallet.handle_input(kon, teks)
+    if mw_reply:
+        notify.kirim(mw_reply[0], reply_markup=mw_reply[1])
+        return
 
     alamat = _ekstrak_alamat(teks)
     if status.get("menunggu_cek"):
@@ -967,6 +979,18 @@ def tangani_callback(kon, status, event):
         notify.jawab_callback(event["id"])
         balasan, markup = _cmd_help(kon, status, [])
         notify.ubah_pesan(chat_id, msg_id, balasan, reply_markup=markup)
+        return
+
+    if data.startswith("mw:"):
+        status["menunggu"] = None
+        status["menunggu_cek"] = None
+        status["menunggu_wallet"] = None
+        notify.jawab_callback(event["id"], "Memproses Main Wallet...")
+        balasan, markup, edit = main_wallet.handle_callback(kon, event)
+        if edit:
+            notify.ubah_pesan(chat_id, msg_id, balasan, reply_markup=markup)
+        else:
+            notify.kirim(balasan, chat_id=chat_id, reply_markup=markup)
         return
 
     if data.startswith("w:"):
@@ -1129,6 +1153,7 @@ def main():
         sys.exit("Isi TELEGRAM_TOKEN dan TELEGRAM_CHAT_ID di .env, atau pakai --once")
     kon = db.buka()
     db.muat_filter(kon)
+    main_wallet.init_db(kon)
     status = {
         "mulai": time.time(),
         "siklus_terakhir": None,
@@ -1157,6 +1182,7 @@ def main():
     selang_fn = lambda: selang(kon, status)
     jadwal_lp = 0.0
     jadwal_wallet = 0.0
+    jadwal_main_wallet = 0.0
     try:
         while True:
             sekarang = time.monotonic()
@@ -1168,13 +1194,19 @@ def main():
                 jadwal_lp = time.monotonic() + config.INTERVAL_DETIK
             if uji:
                 break
+            if sekarang >= jadwal_main_wallet:
+                try:
+                    main_wallet.monitor(kon)
+                except Exception:
+                    logging.exception("siklus_main_wallet gagal")
+                jadwal_main_wallet = time.monotonic() + config.INTERVAL_DETIK
             if sekarang >= jadwal_wallet:
                 try:
                     siklus_wallet(kon, status, selang_fn=selang_fn)
                 except Exception:
                     logging.exception("siklus_wallet gagal")
                 jadwal_wallet = time.monotonic() + config.WALLET_INTERVAL_DETIK
-            berikutnya = min(jadwal_lp, jadwal_wallet)
+            berikutnya = min(jadwal_lp, jadwal_wallet, jadwal_main_wallet)
             jeda_dengan_polling(kon, status, berikutnya)
     except KeyboardInterrupt:
         logging.info("bot dihentikan")
