@@ -238,24 +238,24 @@ def handle_callback(kon, event):
         _save_setting(kon, "pending", "threshold")
         return ("Kirim dua angka dipisahkan spasi: batas WARNING lalu CRITICAL.\n"
                 "Contoh: 30 50 (rentang 5–90, critical harus lebih besar)."), None, False
-    if data in ("mw:overview", "mw:pools", "mw:history"):
+    if data == "mw:history":
+        rows = kon.execute(
+            "SELECT mint,trigger,drawdown,result,checked_at FROM mw_rug_history "
+            "ORDER BY checked_at DESC LIMIT 5"
+        ).fetchall()
+        if not rows:
+            text = "Belum ada riwayat Rug Check."
+        else:
+            text = "RIWAYAT RUG CHECK\\n" + "\\n\\n".join(
+                f"{r[0]}\\nPemicu: {r[1]} | Drop: {r[2] if r[2] is not None else 'N/A'}%\\n"
+                f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r[4]))}\\n{r[3]}"
+                for r in rows
+            )
+        return text, _menu(kon)[1], True
+    if data in ("mw:overview", "mw:pools"):
         wallet = _setting(kon, "wallet")
         if not wallet:
             return "Atur alamat Main Wallet terlebih dahulu.", _menu(kon)[1], True
-        if data == "mw:history":
-            rows = kon.execute(
-                "SELECT mint,trigger,drawdown,result,checked_at FROM mw_rug_history "
-                "ORDER BY checked_at DESC LIMIT 5"
-            ).fetchall()
-            if not rows:
-                text = "Belum ada riwayat Rug Check."
-            else:
-                text = "RIWAYAT RUG CHECK\n" + "\n\n".join(
-                    f"{r[0]}\nPemicu: {r[1]} | Drop: {r[2] if r[2] is not None else 'N/A'}%\n"
-                    f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r[4]))}\n{r[3]}"
-                    for r in rows
-                )
-            return text, _menu(kon)[1], True
         portfolio = _open_portfolio(wallet)
         if portfolio is None:
             return "Tidak dapat mengambil data portofolio Meteora. Coba lagi nanti.", _menu(kon)[1], True
@@ -279,7 +279,8 @@ def handle_callback(kon, event):
 
 
 def handle_input(kon, teks):
-    if teks.split(maxsplit=1)[0].split("@")[0].lower() == "/main-wallet":
+    parts = teks.strip().split(maxsplit=1)
+    if parts and parts[0].split("@")[0].lower() == "/main-wallet":
         _save_setting(kon, "pending", "")
         return None
     pending = _setting(kon, "pending")
