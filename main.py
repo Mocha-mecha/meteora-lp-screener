@@ -1,5 +1,6 @@
 import logging
 import math
+import main_wallet
 import re
 import sys
 import time
@@ -22,6 +23,7 @@ MENU_PERINTAH = [
     ("filter", "Lihat atau ubah filter tanpa edit kode"),
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("scan", "Jalankan screening siklus sekarang"),
+    ("main-wallet", "Overview, pool, dan Rug Check wallet utama"),
 ]
 
 
@@ -596,6 +598,8 @@ _PERINTAH = {
 
 
 def _jalankan_perintah(kon, status, cmd, arg):
+    if cmd == "main-wallet":
+        return main_wallet.handle_command(kon, arg)
     handler = _PERINTAH.get(cmd)
     if not handler:
         return f"Perintah /{cmd} tidak dikenal. Ketik /help untuk daftar perintah.", _kb_menu()
@@ -627,6 +631,10 @@ def _prompt_input_filter(kunci, pesan_error=None):
 
 
 def tangani_pesan(kon, status, teks):
+    mw_reply = main_wallet.handle_input(kon, teks)
+    if mw_reply:
+        notify.kirim(mw_reply[0], reply_markup=mw_reply[1])
+        return
     menunggu = status.get("menunggu")
     if menunggu and time.time() > menunggu["kadaluarsa"]:
         status["menunggu"] = None
@@ -689,6 +697,14 @@ def tangani_pesan(kon, status, teks):
 
 def tangani_callback(kon, status, event):
     data = event["data"]
+    if data.startswith("mw:"):
+        notify.jawab_callback(event["id"], "Memproses Main Wallet...")
+        balasan, markup, edit = main_wallet.handle_callback(kon, event)
+        if edit:
+            notify.ubah_pesan(event["chat_id"], event["message_id"], balasan, reply_markup=markup)
+        else:
+            notify.kirim(balasan, chat_id=event["chat_id"], reply_markup=markup)
+        return
     logging.info("Tombol inline ditekan: %s", data)
     chat_id, msg_id = event["chat_id"], event["message_id"]
 
@@ -779,6 +795,7 @@ def main():
         sys.exit("Isi TELEGRAM_TOKEN dan TELEGRAM_CHAT_ID di .env, atau pakai --once")
     kon = db.buka()
     db.muat_filter(kon)
+    main_wallet.init_db(kon)
     status = {"mulai": time.time(), "siklus_terakhir": None, "jumlah_pool": 0, "jumlah_lolos": 0, "pools": []}
     offset = None
     if not uji:
@@ -801,6 +818,10 @@ def main():
                 siklus(kon, uji, status=status)
             except Exception:
                 logging.exception("siklus gagal")
+            try:
+                main_wallet.monitor(kon)
+            except Exception:
+                logging.exception("Main Wallet monitoring gagal")
             if uji:
                 break
             offset = jeda_dengan_polling(kon, status, offset)
