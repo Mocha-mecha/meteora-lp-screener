@@ -46,6 +46,7 @@ def _ensure(kon):
         CREATE TABLE IF NOT EXISTS lpmon_snapshot (
             pool TEXT NOT NULL, ts INTEGER NOT NULL, price REAL,
             tvl REAL, sol_reserve REAL, volume_24h REAL, fees_24h REAL,
+            tvl_sol REAL, volume_tvl REAL, fee_tvl REAL,
             PRIMARY KEY(pool, ts)
         );
         CREATE INDEX IF NOT EXISTS idx_lpmon_snapshot_pool_ts ON lpmon_snapshot(pool, ts);
@@ -57,6 +58,10 @@ def _ensure(kon):
             creator_pct REAL, insider_pct REAL
         );
     """)
+    columns = {row[1] for row in kon.execute("PRAGMA table_info(lpmon_snapshot)")}
+    for name in ("tvl_sol", "volume_tvl", "fee_tvl"):
+        if name not in columns:
+            kon.execute(f"ALTER TABLE lpmon_snapshot ADD COLUMN {name} REAL")
     kon.commit()
 
 
@@ -102,9 +107,17 @@ def _snapshot(kon, pool, state, pair_price):
     fees = state.get("fees") or {}
     volume_24h = _num(volume.get("24h"))
     fees_24h = _num(fees.get("24h"))
+    tvl = _num(state.get("tvl"))
+    sol_metrics = token_x if token_x.get("address") == SOL_MINT else token_y if token_y.get("address") == SOL_MINT else {}
+    sol_usd = _num(sol_metrics.get("price"))
+    tvl_sol = tvl / sol_usd if tvl is not None and sol_usd and sol_usd > 0 else None
+    volume_tvl = volume_24h / tvl if volume_24h is not None and tvl and tvl > 0 else None
+    fee_tvl = fees_24h / tvl if fees_24h is not None and tvl and tvl > 0 else None
     kon.execute(
-        "INSERT OR REPLACE INTO lpmon_snapshot VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (pool, now, pair_price, _num(state.get("tvl")), sol_reserve, volume_24h, fees_24h),
+        "INSERT OR REPLACE INTO lpmon_snapshot "
+        "(pool, ts, price, tvl, sol_reserve, volume_24h, fees_24h, tvl_sol, volume_tvl, fee_tvl) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (pool, now, pair_price, tvl, sol_reserve, volume_24h, fees_24h, tvl_sol, volume_tvl, fee_tvl),
     )
     kon.execute("DELETE FROM lpmon_snapshot WHERE ts < ?", (now - 7 * 86400,))
     return now, sol_reserve, volume_24h, fees_24h
@@ -112,7 +125,7 @@ def _snapshot(kon, pool, state, pair_price):
 
 def _risk_signals(kon, pool, now, tvl, sol_reserve, volume_24h, fees_24h, blacklisted):
     rows = kon.execute(
-        "SELECT ts, tvl, sol_reserve, volume_24h, fees_24h FROM lpmon_snapshot "
+        "SELECT ts, tvl_sol, sol_reserve, volume_tvl, fee_tvl FROM lpmon_snapshot "
         "WHERE pool=? AND ts>=? ORDER BY ts",
         (pool, now - 6 * 3600),
     ).fetchall()
@@ -127,7 +140,7 @@ def _risk_signals(kon, pool, now, tvl, sol_reserve, volume_24h, fees_24h, blackl
         if tvl is not None and tvls and max(tvls) > 0:
             drop = (max(tvls) - tvl) / max(tvls) * 100
             if drop >= config.LPMON_TVL_DROP_WARN:
-                reasons.append(f"TVL turun {drop:.1f}% dari puncak 6j")
+                reasons.append(f"TVL dalam satuan SOL turun {drop:.1f}% dari puncak 6j (dinormalisasi terhadap harga SOL)")
         if sol_reserve is not None and reserves and max(reserves) > 0:
             drop = (max(reserves) - sol_reserve) / max(reserves) * 100
             if drop >= config.LPMON_SOL_RESERVE_DROP_WARN:
@@ -135,11 +148,11 @@ def _risk_signals(kon, pool, now, tvl, sol_reserve, volume_24h, fees_24h, blackl
         if volume_24h is not None and len(volumes) >= 2:
             baseline = max(volumes[:-1])
             if baseline > 0 and volume_24h <= baseline * config.LPMON_ACTIVITY_RATIO_WARN:
-                reasons.append("volume 24j merosot dibanding snapshot sebelumnya")
+                reasons.append("rasio volume/TVL merosot dibanding snapshot sebelumnya")
         if fees_24h is not None and len(fees) >= 2:
             baseline = max(fees[:-1])
             if baseline > 0 and fees_24h <= baseline * config.LPMON_ACTIVITY_RATIO_WARN:
-                reasons.append("fee pool 24j merosot dibanding snapshot sebelumnya")
+                reasons.append("rasio fee/TVL merosot dibanding snapshot sebelumnya")
     return reasons
 
 
