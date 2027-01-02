@@ -246,9 +246,9 @@ def handle_callback(kon, event):
         if not rows:
             text = "Belum ada riwayat Rug Check."
         else:
-            text = "RIWAYAT RUG CHECK\\n" + "\\n\\n".join(
-                f"{r[0]}\\nPemicu: {r[1]} | Drop: {r[2] if r[2] is not None else 'N/A'}%\\n"
-                f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r[4]))}\\n{r[3]}"
+            text = "RIWAYAT RUG CHECK\n" + "\n\n".join(
+                f"{r[0]}\nPemicu: {r[1]} | Drop: {r[2] if r[2] is not None else 'N/A'}%\n"
+                f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r[4]))}\n{r[3]}"
                 for r in rows
             )
         return text, _menu(kon)[1], True
