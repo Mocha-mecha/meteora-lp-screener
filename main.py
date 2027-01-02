@@ -694,6 +694,31 @@ def tangani_pesan(kon, status, teks):
     if status.get("menunggu_cek") and time.time() > status["menunggu_cek"]:
         status["menunggu_cek"] = None
 
+    if menunggu and menunggu.get("jenis") in ("lp_wallet", "lp_threshold"):
+        jenis = menunggu["jenis"]
+        if teks.lower() in ("/batal", "batal"):
+            status["menunggu"] = None
+            notify.kirim("Pengaturan LP dibatalkan.")
+            return
+        if teks not in _TOMBOL_TEKS and not teks.startswith("/"):
+            try:
+                if jenis == "lp_wallet":
+                    wallet = _ekstrak_alamat(teks)
+                    if not wallet:
+                        raise ValueError("Alamat wallet Solana tidak valid. Kirim alamat publik base58 32–44 karakter.")
+                    position_monitor.set_wallet(kon, wallet)
+                    pesan = "Main wallet diperbarui: " + wallet + "\nMonitor aktif pada siklus berikutnya."
+                else:
+                    value = position_monitor.set_threshold(kon, menunggu["kunci"], _parse_angka(teks))
+                    pesan = "Ambang " + menunggu["kunci"].upper() + " diperbarui menjadi " + str(value) + "%."
+            except (ValueError, TypeError) as exc:
+                menunggu["kadaluarsa"] = time.time() + 180
+                notify.kirim("Input tidak valid: " + str(exc) + "\nKirim nilai yang valid atau /batal.")
+                return
+            status["menunggu"] = None
+            notify.kirim("✅ " + pesan, reply_markup=_kb_risk())
+            return
+        status["menunggu"] = None
     if menunggu:
         if teks.lower() in ("/batal", "batal"):
             status["menunggu"] = None
@@ -769,6 +794,23 @@ def tangani_callback(kon, status, event):
         notify.kirim(prompt, chat_id=chat_id, reply_markup=markup)
         return
 
+    if data == "lpwallet:set" or data.startswith("lpset:"):
+        if data == "lpwallet:set":
+            status["menunggu"] = {"jenis": "lp_wallet", "kadaluarsa": time.time() + 180}
+            prompt = "Kirim alamat publik Solana untuk dijadikan main wallet.\nPrivate key/seed phrase tidak diperlukan. Ketik /batal untuk membatalkan."
+            markup = {"force_reply": True, "selective": True, "input_field_placeholder": "Public Solana wallet address"}
+        else:
+            key = data.split(":", 1)[1]
+            if key not in ("warn", "critical"):
+                notify.jawab_callback(event["id"], "Ambang tidak dikenal")
+                return
+            status["menunggu"] = {"jenis": "lp_threshold", "kunci": key, "kadaluarsa": time.time() + 180}
+            current = config.LPMON_DROP_WARN if key == "warn" else config.LPMON_DROP_CRITICAL
+            prompt = "Kirim ambang " + key.upper() + " baru dalam persen. Nilai sekarang: " + str(current) + "%.\nWARNING harus lebih kecil daripada CRITICAL. Ketik /batal untuk membatalkan."
+            markup = {"force_reply": True, "selective": True, "input_field_placeholder": "Contoh: 30"}
+        notify.jawab_callback(event["id"], "Menunggu input...")
+        notify.kirim(prompt, chat_id=chat_id, reply_markup=markup)
+        return
     if data.startswith("cmd:"):
         cmd = data[4:]
         notify.jawab_callback(event["id"], f"Memproses /{cmd}...")
@@ -839,6 +881,7 @@ def main():
         sys.exit("Isi TELEGRAM_TOKEN dan TELEGRAM_CHAT_ID di .env, atau pakai --once")
     kon = db.buka()
     db.muat_filter(kon)
+    position_monitor.muat_pengaturan(kon)
     status = {"mulai": time.time(), "siklus_terakhir": None, "jumlah_pool": 0, "jumlah_lolos": 0, "pools": []}
     offset = None
     lpmon_terakhir = 0
