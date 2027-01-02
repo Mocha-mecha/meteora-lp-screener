@@ -51,22 +51,24 @@ def _num(value):
         return None
 
 
-def _get(path, params=None):
-    return net.get_json(f"{API}{path}", params=params)
-
-
 def _open_portfolio(wallet):
-    result, pools, page = [], [], 1
-    while page <= 20:
-        data = _get("/portfolio/open", {"user": wallet, "page": page, "page_size": 50})
+    result, pools = None, []
+    for page in range(1, config.WALLET_HALAMAN_MAKS + 1):
+        data = net.get_json(
+            f"{API}/portfolio/open",
+            params={"user": wallet, "page": page, "page_size": 50},
+            ttl=0,
+        )
         if not isinstance(data, dict) or not isinstance(data.get("pools"), list):
             return None
+        result = data
         pools.extend(data["pools"])
         if not data.get("hasNext"):
-            result = data
             break
-        page += 1
-    else:
+        if page == config.WALLET_HALAMAN_MAKS:
+            logging.warning("Main Wallet: daftar posisi melebihi batas halaman; monitoring dilewati.")
+            return None
+    if result is None:
         return None
     result["pools"] = pools
     return result
@@ -339,10 +341,11 @@ def monitor(kon):
         if not pool_address or (mint_x == SOL_MINT) == (mint_y == SOL_MINT):
             continue
         mint = mint_y if mint_x == SOL_MINT else mint_x
-        pool = _get(f"/pools/{pool_address}")
-        if not isinstance(pool, dict):
-            continue
-        price = _sol_price(pool)
+        price = _sol_price({
+            "current_price": position.get("poolPrice"),
+            "token_x": {"address": mint_x},
+            "token_y": {"address": mint_y},
+        })
         if price is None:
             continue
         row = kon.execute(
