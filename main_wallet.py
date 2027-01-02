@@ -147,7 +147,7 @@ def _rug_summary(report, pool_address=None):
         lines.append("Kesimpulan: ada indikator peringatan; perlu pemeriksaan manual.")
     else:
         lines.append("Kesimpulan: tidak ada indikator di atas pada laporan ini; bukan jaminan aman.")
-    return "\\n".join(lines), None
+    return "\n".join(lines), None
 
 def _rug_check(kon, mint, wallet=None, pool=None, trigger="manual", drawdown=None):
     report = rugcheck.ambil_laporan(mint)
