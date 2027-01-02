@@ -5,6 +5,7 @@ import time
 import config
 import net
 import notify
+import rugcheck
 
 BASE = "https://dlmm.datapi.meteora.ag"
 SOL_MINT = config.SOL_MINT
@@ -50,6 +51,10 @@ def _ensure(kon):
         CREATE INDEX IF NOT EXISTS idx_lpmon_snapshot_pool_ts ON lpmon_snapshot(pool, ts);
         CREATE TABLE IF NOT EXISTS lpmon_alert (
             alert_key TEXT PRIMARY KEY, last_sent INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS lpmon_token_behavior (
+            mint TEXT PRIMARY KEY, ts INTEGER NOT NULL,
+            creator_pct REAL, insider_pct REAL
         );
     """)
     kon.commit()
@@ -135,6 +140,49 @@ def _risk_signals(kon, pool, now, tvl, sol_reserve, volume_24h, fees_24h, blackl
             baseline = max(fees[:-1])
             if baseline > 0 and fees_24h <= baseline * config.LPMON_ACTIVITY_RATIO_WARN:
                 reasons.append("fee pool 24j merosot dibanding snapshot sebelumnya")
+    return reasons
+
+
+
+def _token_behavior(kon, mint):
+    """Compare cached RugCheck creator and insider percentages."""
+    if not mint:
+        return []
+    row = kon.execute(
+        "SELECT ts, creator_pct, insider_pct FROM lpmon_token_behavior WHERE mint=?",
+        (mint,),
+    ).fetchone()
+    now = int(time.time())
+    if row and now - row[0] < config.LPMON_RUGCHECK_CACHE:
+        return []
+    report = rugcheck.ambil_laporan(mint)
+    if not isinstance(report, dict):
+        return []
+    token = report.get("token") or {}
+    supply = _num(token.get("supply"))
+    if not supply or supply <= 0:
+        return []
+    creator = _num(report.get("creatorBalance"))
+    creator_pct = creator / supply * 100 if creator is not None else None
+    networks = report.get("insiderNetworks") or []
+    insider_pct = sum(_num(x.get("tokenAmount"), 0) for x in networks) / supply * 100
+    reasons = []
+    if row:
+        if row[1] is not None and creator_pct is not None:
+            delta = row[1] - creator_pct
+            if delta >= config.LPMON_DEV_BALANCE_DROP_WARN:
+                reasons.append(
+                    f"saldo token creator turun {delta:.2f} poin persentase; belum membuktikan penjualan"
+                )
+        if row[2] is not None and insider_pct - row[2] >= config.LPMON_INSIDER_RISE_WARN:
+            reasons.append(
+                f"porsi token insider naik {insider_pct - row[2]:.2f} poin persentase"
+            )
+    kon.execute(
+        "INSERT OR REPLACE INTO lpmon_token_behavior VALUES (?, ?, ?, ?)",
+        (mint, now, creator_pct, insider_pct),
+    )
+    kon.commit()
     return reasons
 
 
@@ -224,6 +272,7 @@ def siklus(kon):
                 kon, pool, now, _num(state.get("tvl")), sol_reserve,
                 volume, fees, bool(state.get("is_blacklisted")),
             )
+            risk.extend(_token_behavior(kon, meme_mint))
             if risk:
                 _alert_once(
                     kon, f"behavior:{pool}",
