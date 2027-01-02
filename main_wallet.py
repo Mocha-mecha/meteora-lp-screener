@@ -2,6 +2,7 @@
 import logging
 import re
 import time
+
 import config
 import net
 import rugcheck
@@ -114,7 +115,7 @@ def _rug_summary(report, pool_address=None):
         f"Risiko warning: {', '.join(warn) if warn else 'tidak ditemukan pada data'}",
     ]
 
-    metrics_complete = (isinstance(holders, list) and supply is not None and supply > 0
+    metrics_complete = (isinstance(holders, list) and bool(holders) and supply is not None and supply > 0
                         and isinstance(report.get("insiderNetworks"), list)
                         and report.get("creatorBalance") is not None
                         and "mintAuthority" in token and "freezeAuthority" in token)
@@ -224,7 +225,6 @@ def handle_command(kon, args):
 
 def handle_callback(kon, event):
     data = event.get("data", "")
-    chat_id, msg_id = event["chat_id"], event.get("message_id")
     if data == "mw:menu":
         text, markup = _menu(kon)
         return text, markup, True
@@ -345,6 +345,8 @@ def monitor(kon):
         if not pool_address or (mint_x == SOL_MINT) == (mint_y == SOL_MINT):
             continue
         mint = mint_y if mint_x == SOL_MINT else mint_x
+        if not mint:
+            continue
         price = _sol_price({
             "current_price": position.get("poolPrice"),
             "token_x": {"address": mint_x},
