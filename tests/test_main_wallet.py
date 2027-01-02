@@ -23,6 +23,19 @@ class MainWalletTests(unittest.TestCase):
         self.assertEqual(db.wallet_daftar(conn)[0][0], legacy_wallet)
         conn.close()
 
+    def test_main_wallet_address_is_separate_from_wallet_tracking(self):
+        conn = db.buka(":memory:")
+        main_wallet.init_db(conn)
+        tracked_address = "11111111111111111111111111111111"
+        main_address = "22222222222222222222222222222222"
+        db.wallet_tambah(conn, tracked_address, "Wallet Tracking")
+        main_wallet._save_setting(conn, "pending", "wallet")
+        reply = main_wallet.handle_input(conn, main_address)
+        self.assertIn(main_address, reply[0])
+        self.assertEqual(main_wallet._setting(conn, "wallet"), main_address)
+        self.assertEqual([row[0] for row in db.wallet_daftar(conn)], [tracked_address])
+        conn.close()
+
     def test_sol_price_orientation(self):
         sol = main_wallet.SOL_MINT
         token_mint = "TokenMint111111111111111111111111111111111"
