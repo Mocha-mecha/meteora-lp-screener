@@ -883,19 +883,28 @@ def jeda_dengan_polling(kon, status, offset):
 
 def _lp_monitor_worker(stop_event):
     kon_lp = db.buka()
+    last_settings = None
+    next_poll = 0.0
     try:
         while not stop_event.wait(5):
-            if not config.WALLET_ADDRESS:
+            settings = (config.WALLET_ADDRESS, config.LPMON_DROP_WARN, config.LPMON_DROP_CRITICAL)
+            if not settings[0]:
+                last_settings = settings
+                continue
+            now = time.monotonic()
+            changed = settings != last_settings
+            if not changed and now < next_poll:
                 continue
             try:
                 hasil = position_monitor.siklus(kon_lp)
                 logging.info('LP monitor background: %s', hasil)
             except Exception:
                 logging.exception('LP monitor background gagal; screening utama tetap berjalan')
-            if stop_event.wait(config.LPMON_INTERVAL):
-                break
+            last_settings = settings
+            next_poll = time.monotonic() + config.LPMON_INTERVAL
     finally:
         kon_lp.close()
+
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
