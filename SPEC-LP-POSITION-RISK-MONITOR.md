@@ -7,7 +7,8 @@ Design contract for the isolated feature branch `feature/lp-position-risk-monito
 Monitor only open Meteora DLMM positions owned by the configured wallet. Preserve the existing candidate screener behavior and keep monitoring read-only: no signing, swaps, deposits, withdrawals, claims, or private keys.
 
 ## Identity and security
-- Add `WALLET_ADDRESS` to the local `.env`. It is a public Solana address, not a private key.
+- Set the main public wallet address through Telegram `/wallet` or `/wallet <address>`; `/wallet clear` disables monitoring. `.env` remains an optional bootstrap fallback only.
+- Set drawdown thresholds through Telegram `/risk`, `/risk warn <percent>`, and `/risk critical <percent>`. Settings persist in a dedicated `lpmon_settings` SQLite table.
 - The wallet is passed as the required `user` query parameter to Meteora's read-only portfolio endpoints.
 - If it is empty or invalid, the position monitor is disabled and the existing screener continues normally.
 - Never log API secrets or wallet private material. Never add `.env` or `bot.db` to Git.
@@ -53,6 +54,8 @@ Use independent evidence categories and show the observed facts in every alert:
 ## Performance and resilience
 - Reuse the existing `net.get_json` session, timeout and retry policy.
 - Keep portfolio polling interval configurable and independent from the existing screening interval.
+- Run position monitoring in a dedicated worker thread with its own SQLite connection so slow monitoring API calls cannot block the candidate screening loop.
+- Validate Telegram inputs and persist wallet/threshold changes atomically; enforce WARNING < CRITICAL.
 - One API failure for one pool must not stop other pools or the original screening loop.
 - Paginate using `hasNext`; impose a configurable maximum page/pool count per cycle.
 - Cache RugCheck reports and refresh them less frequently than position snapshots.
