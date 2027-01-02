@@ -214,9 +214,11 @@ def _register_position(kon, position, pool, mint, price):
     return now, price, 0, 0
 
 
-def _position_text(pool_name, pool, pos, sol_price):
+def _position_text(pool_name, pool, pos):
     pnl_usd = _num(pos.get("pnlUsd"))
     pnl_sol = _num(pos.get("pnlSol"))
+    pnl_pct = _num(pos.get("pnlPctChange"))
+    pnl_sol_pct = _num(pos.get("pnlSolPctChange"))
     fees = pos.get("allTimeFees") or {}
     fee_total = fees.get("total") or {}
     unrealized = pos.get("unrealizedPnl") or {}
@@ -226,21 +228,60 @@ def _position_text(pool_name, pool, pos, sol_price):
     fee_sol = _num(fee_x.get("amountSol"), 0) + _num(fee_y.get("amountSol"), 0)
     fee_total_usd = _num(fee_total.get("usd"))
     fee_total_sol = _num(fee_total.get("sol"))
-    return (
-        f"{pool_name}\n"
-        f"Pool: {pool}\nPosition: {pos.get('positionAddress')}\n"
+    balance_usd = _num(unrealized.get("balances"))
+    balance_sol = _num(unrealized.get("balancesSol"))
+    status = pos.get("isOutOfRange")
+    status_text = "OUT OF RANGE" if status is True else "IN RANGE" if status is False else "UNKNOWN"
+    lines = [
+        f"{pool_name}",
+        f"Pool: {pool}",
+        f"Position: {pos.get('positionAddress')}",
         f"PnL: {pnl_sol if pnl_sol is not None else 'N/A'} SOL | "
-        f"${pnl_usd:,.2f} USD" if pnl_usd is not None else
-        f"{pool_name}\nPool: {pool}\nPosition: {pos.get('positionAddress')}\nPnL: N/A"
-    ) + (
-        f"\nFee all-time: {fee_total_sol if fee_total_sol is not None else 'N/A'} SOL | "
-        f"${fee_total_usd:,.2f} USD" if fee_total_usd is not None else ""
-    ) + (
-        f"\nFee belum diklaim: {fee_sol:.6f} SOL | ${fee_usd:,.2f} USD"
-        f"\nRange: {pos.get('minPrice', 'N/A')} – {pos.get('maxPrice', 'N/A')}"
-        f"\nStatus: {'OUT OF RANGE' if pos.get('isOutOfRange') is True else 'IN RANGE' if pos.get('isOutOfRange') is False else 'UNKNOWN'}"
-        f"\nhttps://app.meteora.ag/dlmm/{pool}"
+        f"${pnl_usd:,.2f} USD" if pnl_usd is not None else "PnL: N/A",
+    ]
+    if pnl_pct is not None or pnl_sol_pct is not None:
+        lines.append(f"PnL %: USD {pnl_pct if pnl_pct is not None else 'N/A'}% | SOL {pnl_sol_pct if pnl_sol_pct is not None else 'N/A'}%")
+    if balance_usd is not None:
+        lines.append(f"Nilai posisi: ${balance_usd:,.2f} USD | {balance_sol if balance_sol is not None else 'N/A'} SOL")
+    lines.append(
+        f"Fee belum diklaim: {fee_sol:.6f} SOL | ${fee_usd:,.2f} USD"
     )
+    if fee_total_usd is not None or fee_total_sol is not None:
+        lines.append(
+            f"Fee terkumpul all-time: {fee_total_sol if fee_total_sol is not None else 'N/A'} SOL | "
+            f"${fee_total_usd:,.2f} USD"
+        )
+    lines.extend([
+        f"Range: {pos.get('minPrice', 'N/A')} – {pos.get('maxPrice', 'N/A')}",
+        f"Status range: {status_text}",
+        f"https://app.meteora.ag/dlmm/{pool}",
+    ])
+    return "\n".join(lines)
+
+
+def laporan(kon):
+    wallet = config.WALLET_ADDRESS.strip()
+    if not wallet:
+        return "LP Monitor belum aktif. Isi WALLET_ADDRESS di .env."
+    pools = _portfolio(wallet)
+    if pools is None:
+        return "Data portfolio Meteora tidak tersedia saat ini."
+    lines = [f"OPEN METEORA POSITIONS — {len(pools)} pool"]
+    for item in pools[:config.LPMON_MAX_POOLS]:
+        pool = item.get("poolAddress")
+        if not pool:
+            continue
+        positions = _position_rows(pool, wallet)
+        if positions is None:
+            lines.append(f"\n{pool}: data posisi tidak tersedia.")
+            continue
+        for pos in positions:
+            if not pos.get("isClosed"):
+                lines.append("\n" + _position_text(
+                    f"{item.get('tokenX', 'Token X')} / {item.get('tokenY', 'Token Y')}",
+                    pool, pos,
+                ))
+    return "\n".join(lines)[:3900]
 
 
 def siklus(kon):
