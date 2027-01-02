@@ -1,4 +1,3 @@
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -110,6 +109,10 @@ class MainWalletTests(unittest.TestCase):
             self.assertIn("PRICE WARNING", sent[0])
             self.assertIn("IN RANGE", sent[0])
             self.assertIn("Penurunan: -30.00%", sent[0])
+            main_wallet._save_setting(conn, "last_monitor", "0")
+            main_wallet.monitor(conn)  # same threshold must not spam
+            self.assertEqual(rug.call_count, 1)
+            self.assertEqual(len(sent), 1)
             position["poolPrice"] = 0.000009  # escalation to critical
             main_wallet._save_setting(conn, "last_monitor", "0")
             main_wallet.monitor(conn)
