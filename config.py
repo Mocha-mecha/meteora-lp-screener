@@ -71,7 +71,7 @@ FILTER_DEFAULT = {k: globals()[attr] for k, (attr, _, _) in FILTER_KUNCI.items()
 # LP Position Monitor — opsional, read-only.
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
 LPMON_INTERVAL = 300
-LPMON_MAX_POOLS = 20
+LPMON_MAX_POOLS = 10
 LPMON_DROP_WARN = 30.0
 LPMON_DROP_CRITICAL = 50.0
 LPMON_TVL_DROP_WARN = 30.0
