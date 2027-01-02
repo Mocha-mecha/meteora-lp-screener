@@ -78,9 +78,7 @@ class MainWalletTests(unittest.TestCase):
         }
         portfolio = {"pools": [position]}
         sent = []
-        with patch.object(main_wallet, "_open_portfolio", return_value=portfolio), \\
-             patch.object(main_wallet, "_rug_check", return_value="RugCheck report") as rug, \\
-             patch.object(notify, "kirim", side_effect=lambda message: sent.append(message) or True):
+        with patch.object(main_wallet, "_open_portfolio", return_value=portfolio), patch.object(main_wallet, "_rug_check", return_value="RugCheck report") as rug, patch.object(notify, "kirim", side_effect=lambda message: sent.append(message) or True):
             main_wallet._save_setting(conn, "last_monitor", "0")
             main_wallet.monitor(conn)  # establish baseline
             position["poolPrice"] = 0.000014  # 30% drop, still IN RANGE
