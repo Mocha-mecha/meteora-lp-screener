@@ -126,7 +126,10 @@ class MainWalletTests(unittest.TestCase):
         text, markup = main._jalankan_perintah(conn, {}, "main-wallet", [])
         self.assertIn("MAIN WALLET", text)
         self.assertIn("mw:overview", str(markup))
-        self.assertEqual(sum(1 for cmd, _ in main.MENU_PERINTAH if cmd == "main-wallet"), 1)
+        self.assertIn("main-wallet", main._PERINTAH)
+        self.assertNotIn("main-wallet", [cmd for cmd, _ in main.MENU_PERINTAH])
+        help_text, _ = main._cmd_help(conn, {}, [])
+        self.assertIn("/main-wallet", help_text)
         conn.close()
 
 
