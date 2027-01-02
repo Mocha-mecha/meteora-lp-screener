@@ -2,6 +2,7 @@ import logging
 import math
 import re
 import sys
+import threading
 import time
 
 import checks
@@ -880,6 +881,22 @@ def jeda_dengan_polling(kon, status, offset):
                 tangani_pesan(kon, status, ev["teks"])
 
 
+def _lp_monitor_worker(stop_event):
+    kon_lp = db.buka()
+    try:
+        while not stop_event.wait(5):
+            if not config.WALLET_ADDRESS:
+                continue
+            try:
+                hasil = position_monitor.siklus(kon_lp)
+                logging.info('LP monitor background: %s', hasil)
+            except Exception:
+                logging.exception('LP monitor background gagal; screening utama tetap berjalan')
+            if stop_event.wait(config.LPMON_INTERVAL):
+                break
+    finally:
+        kon_lp.close()
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     uji = "--once" in sys.argv
@@ -890,7 +907,7 @@ def main():
     position_monitor.muat_pengaturan(kon)
     status = {"mulai": time.time(), "siklus_terakhir": None, "jumlah_pool": 0, "jumlah_lolos": 0, "pools": []}
     offset = None
-    lpmon_terakhir = 0
+    stop_lp_monitor = threading.Event()
     if not uji:
         bot_id = config.TELEGRAM_TOKEN.split(":", 1)[0].strip()
         if str(config.TELEGRAM_CHAT_ID).strip() == bot_id:
@@ -903,6 +920,7 @@ def main():
         if ok:
             logging.info("Telegram terhubung sebagai %s", info)
             notify.atur_menu_perintah(MENU_PERINTAH)
+            threading.Thread(target=_lp_monitor_worker, args=(stop_lp_monitor,), name='lp-position-monitor', daemon=True).start()
         else:
             logging.warning("Telegram tidak terhubung; periksa TELEGRAM_TOKEN di .env")
     try:
@@ -924,6 +942,7 @@ def main():
     except KeyboardInterrupt:
         logging.info("bot dihentikan")
     finally:
+        stop_lp_monitor.set()
         kon.close()
 
 
