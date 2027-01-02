@@ -50,6 +50,28 @@ WALLET_CACHE_TERTUTUP_DETIK = 3600
 WALLET_CACHE_TERBUKA_DETIK = 120
 WALLET_HALAMAN_MAKS = 5
 
+PANTAU_JUPITER_MAKS = 20
+PANTAU_RUG_MAKS = 10
+
+# kode: (nama, label, bawaan, min, maks, langkah, satuan)
+PANTAU_PARAM = {
+    "hmin": ("harga_min",     "Harga 1j minimum", -10.0, -30.0,  0.0, 1.0, "%"),
+    "hmaks":("harga_maks",    "Harga 1j maksimum",  5.0,   1.0, 20.0, 1.0, "%"),
+    "volx": ("vol_x",         "Lonjakan volume",    3.0,   1.5, 10.0, 0.5, "x"),
+    "bj":   ("beli_jual",     "Rasio beli/jual",    1.2,   1.0,  3.0, 0.1, "x"),
+    "hold": ("holder_naik",   "Kenaikan holder",    3.0,   0.5, 20.0, 0.5, "%"),
+    "t10":  ("t10_naik_maks", "Kenaikan T10 maks",  1.0,   0.0,  5.0, 0.5, "poin"),
+    "ttl":  ("ttl_jam",       "Masa watchlist",    24.0,   6.0, 72.0, 6.0, "jam"),
+    "maks": ("maks",          "Maks watchlist",    30.0,   5.0, 50.0, 5.0, "token"),
+}
+
+# preset hanya mengubah 6 parameter pertama; ttl dan maks tidak ikut
+PANTAU_PRESET = {
+    "longgar":  {"hmin": -15, "hmaks": 8, "volx": 2.0, "bj": 1.1, "hold": 2.0, "t10": 2.0},
+    "seimbang": {"hmin": -10, "hmaks": 5, "volx": 3.0, "bj": 1.2, "hold": 3.0, "t10": 1.0},
+    "ketat":    {"hmin": -5,  "hmaks": 3, "volx": 4.0, "bj": 1.5, "hold": 5.0, "t10": 0.5},
+}
+
 # (nama_atribut_config, tipe, keterangan)
 FILTER_KUNCI = {
     "tvl_min": ("TVL_MIN", float, "TVL min ($)"),

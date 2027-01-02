@@ -13,6 +13,11 @@ def buka(berkas=config.DB_FILE):
         CREATE TABLE IF NOT EXISTS pengaturan (kunci TEXT PRIMARY KEY, nilai REAL);
         CREATE TABLE IF NOT EXISTS wallet (alamat TEXT PRIMARY KEY, label TEXT, dibuat INTEGER);
         CREATE TABLE IF NOT EXISTS wallet_pos (wallet TEXT, pool TEXT, PRIMARY KEY (wallet, pool));
+        CREATE TABLE IF NOT EXISTS snap_token (mint TEXT, waktu INTEGER, holders INTEGER, t10 REAL, PRIMARY KEY (mint, waktu));
+        CREATE INDEX IF NOT EXISTS idx_snap_token_waktu ON snap_token (waktu);
+        CREATE TABLE IF NOT EXISTS snap_vol (pool TEXT, waktu INTEGER, vol REAL, PRIMARY KEY (pool, waktu));
+        CREATE INDEX IF NOT EXISTS idx_snap_vol_waktu ON snap_vol (waktu);
+        CREATE TABLE IF NOT EXISTS pantau (pool TEXT PRIMARY KEY, mint TEXT, simbol TEXT, masuk INTEGER);
     """)
     return kon
 
@@ -24,6 +29,8 @@ def simpan_tvl(kon, pools):
                         [(p["alamat"], sekarang, p["tvl"]) for p in pools])
         kon.execute("DELETE FROM tvl WHERE waktu < ?",
                     (sekarang - config.TVL_SIMPAN_JAM * 3600,))
+        kon.execute("DELETE FROM snap_token WHERE waktu < ?", (sekarang - 3 * 3600,))
+        kon.execute("DELETE FROM snap_vol WHERE waktu < ?", (sekarang - 3 * 3600,))
 
 
 def riwayat_tvl(kon, pool):
@@ -86,9 +93,11 @@ def simpan_filter(kon, kunci, nilai):
 
 
 def reset_filter(kon):
-    """Hapus semua override filter di DB dan kembalikan ke default config.py."""
+    """Hapus semua override filter LP di DB dan kembalikan ke default config.py."""
+    kunci_lp = list(config.FILTER_KUNCI)
+    tanda = ",".join("?" for _ in kunci_lp)
     with kon:
-        kon.execute("DELETE FROM pengaturan WHERE kunci != 'notif_wallet'")
+        kon.execute(f"DELETE FROM pengaturan WHERE kunci IN ({tanda})", kunci_lp)
     for kunci, nilai in config.FILTER_DEFAULT.items():
         _set_config(kunci, nilai)
 
@@ -138,3 +147,147 @@ def pos_ganti(kon, wallet, set_pool):
                 "INSERT INTO wallet_pos (wallet, pool) VALUES (?, ?)",
                 [(wallet, pool) for pool in set_pool],
             )
+
+
+def _jepit_pantau(kode, nilai):
+    _, _, bawaan, batas_min, batas_maks, _, _ = config.PANTAU_PARAM[kode]
+    try:
+        v = float(nilai)
+    except (TypeError, ValueError):
+        return float(bawaan)
+    return max(float(batas_min), min(float(batas_maks), v))
+
+
+def pantau_param_ambil(kon):
+    """Ambil seluruh parameter PANTAU dalam 1 kueri; nilai luar rentang dijepit."""
+    hasil = {kode: float(spec[2]) for kode, spec in config.PANTAU_PARAM.items()}
+    rows = kon.execute("SELECT kunci, nilai FROM pengaturan WHERE kunci LIKE 'pantau.%'").fetchall()
+    for kunci, nilai in rows:
+        kode = kunci[7:]
+        if kode in config.PANTAU_PARAM:
+            hasil[kode] = _jepit_pantau(kode, nilai)
+    return hasil
+
+
+def pantau_param_set(kon, kode, nilai):
+    v = _jepit_pantau(kode, nilai)
+    pengaturan_simpan(kon, f"pantau.{kode}", v)
+    return v
+
+
+def pantau_param_reset(kon, kode=None):
+    with kon:
+        if kode is not None:
+            kon.execute("DELETE FROM pengaturan WHERE kunci = ?", (f"pantau.{kode}",))
+        else:
+            kon.execute("DELETE FROM pengaturan WHERE kunci LIKE 'pantau.%'")
+
+
+def simpan_snap_pantau(kon, pools, waktu=None):
+    """Simpan snapshot holders (per mint) dan volume kumulatif (per pool) sekali per siklus."""
+    sekarang = int(waktu if waktu is not None else time.time())
+    holder_per_mint = {}
+    vol_per_pool = []
+    for p in pools:
+        mint = p["mint"]
+        if mint not in holder_per_mint and p.get("holders") is not None:
+            holder_per_mint[mint] = int(p["holders"])
+        if p.get("vol_kumulatif") is not None:
+            vol_per_pool.append((p["alamat"], sekarang, float(p["vol_kumulatif"])))
+    with kon:
+        if holder_per_mint:
+            kon.executemany(
+                "INSERT OR IGNORE INTO snap_token (mint, waktu, holders, t10) VALUES (?, ?, ?, NULL)",
+                [(mint, sekarang, h) for mint, h in holder_per_mint.items()],
+            )
+        if vol_per_pool:
+            kon.executemany(
+                "INSERT OR REPLACE INTO snap_vol (pool, waktu, vol) VALUES (?, ?, ?)",
+                vol_per_pool,
+            )
+
+
+def isi_snap_t10(kon, mint, t10, waktu=None):
+    """Isi nilai t10 pada snapshot token; jika waktu diberi, isi tepat di timestamp tersebut."""
+    with kon:
+        if waktu is not None:
+            w = int(waktu)
+            kon.execute(
+                "INSERT OR IGNORE INTO snap_token (mint, waktu, holders, t10) VALUES (?, ?, NULL, ?)",
+                (mint, w, float(t10)),
+            )
+            kon.execute("UPDATE snap_token SET t10 = ? WHERE mint = ? AND waktu = ?", (float(t10), mint, w))
+            return
+        baris = kon.execute(
+            "SELECT waktu FROM snap_token WHERE mint = ? ORDER BY waktu DESC LIMIT 1", (mint,)
+        ).fetchone()
+        if baris:
+            kon.execute("UPDATE snap_token SET t10 = ? WHERE mint = ? AND waktu = ?", (float(t10), mint, baris[0]))
+        else:
+            kon.execute(
+                "INSERT OR REPLACE INTO snap_token (mint, waktu, holders, t10) VALUES (?, ?, NULL, ?)",
+                (mint, int(time.time()), float(t10)),
+            )
+
+
+def riwayat_pantau(kon, pool, mint, sekarang=None):
+    """Kembalikan snapshot volume dan token ~1.5-2 jam terakhir terurut waktu naik."""
+    sekarang = int(sekarang if sekarang is not None else time.time())
+    batas = sekarang - 2 * 3600
+    vol = kon.execute(
+        "SELECT waktu, vol FROM snap_vol WHERE pool = ? AND waktu >= ? ORDER BY waktu ASC",
+        (pool, batas),
+    ).fetchall()
+    token = kon.execute(
+        "SELECT waktu, holders, t10 FROM snap_token WHERE mint = ? AND waktu >= ? ORDER BY waktu ASC",
+        (mint, batas),
+    ).fetchall()
+    return {"vol": vol, "token": token}
+
+
+def pantau_siap(kon, sekarang=None):
+    """Cek apakah riwayat snapshot sudah >= ~1 jam (50 menit) sejak snapshot tertua."""
+    sekarang = int(sekarang if sekarang is not None else time.time())
+    row = kon.execute("SELECT MIN(waktu) FROM snap_vol").fetchone()
+    tertua = row[0] if row else None
+    return tertua is not None and (sekarang - tertua) >= 50 * 60
+
+
+def pantau_daftar(kon):
+    return kon.execute(
+        "SELECT pool, mint, simbol, masuk FROM pantau ORDER BY masuk DESC, pool ASC"
+    ).fetchall()
+
+
+def pantau_ambil(kon, pool):
+    return kon.execute(
+        "SELECT pool, mint, simbol, masuk FROM pantau WHERE pool = ?", (pool,)
+    ).fetchone()
+
+
+def pantau_pangkas(kon, maks):
+    maks = max(1, int(maks))
+    total = kon.execute("SELECT COUNT(*) FROM pantau").fetchone()[0]
+    kelebihan = total - maks
+    if kelebihan > 0:
+        with kon:
+            kon.execute(
+                "DELETE FROM pantau WHERE pool IN (SELECT pool FROM pantau ORDER BY masuk ASC, pool ASC LIMIT ?)",
+                (kelebihan,),
+            )
+
+
+def pantau_tambah(kon, pool, mint, simbol, maks=30, waktu=None):
+    sekarang = int(waktu if waktu is not None else time.time())
+    with kon:
+        kon.execute(
+            "INSERT OR REPLACE INTO pantau (pool, mint, simbol, masuk) VALUES (?, ?, ?, ?)",
+            (pool, mint, simbol, sekarang),
+        )
+    pantau_pangkas(kon, maks)
+
+
+def pantau_hapus(kon, pool):
+    with kon:
+        hapus = kon.execute("DELETE FROM pantau WHERE pool = ?", (pool,)).rowcount
+    return hapus > 0
