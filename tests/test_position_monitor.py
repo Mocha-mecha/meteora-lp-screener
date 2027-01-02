@@ -56,6 +56,37 @@ class PositionMonitorTests(unittest.TestCase):
         self.assertIn("Fee belum diklaim", text)
         self.assertIn("IN RANGE", text)
 
+    def test_telegram_settings_persist_wallet_and_thresholds(self):
+        kon = sqlite3.connect(':memory:')
+        old_wallet = config.WALLET_ADDRESS
+        old_warn = config.LPMON_DROP_WARN
+        old_critical = config.LPMON_DROP_CRITICAL
+        try:
+            position_monitor.set_wallet(kon, '11111111111111111111111111111111')
+            position_monitor.set_threshold(kon, 'warn', 25)
+            position_monitor.set_threshold(kon, 'critical', 45)
+            config.WALLET_ADDRESS = ''
+            config.LPMON_DROP_WARN = 30
+            config.LPMON_DROP_CRITICAL = 50
+            position_monitor.muat_pengaturan(kon)
+            self.assertEqual(config.WALLET_ADDRESS, '11111111111111111111111111111111')
+            self.assertEqual(config.LPMON_DROP_WARN, 25)
+            self.assertEqual(config.LPMON_DROP_CRITICAL, 45)
+        finally:
+            config.WALLET_ADDRESS = old_wallet
+            config.LPMON_DROP_WARN = old_warn
+            config.LPMON_DROP_CRITICAL = old_critical
+            kon.close()
+
+    def test_threshold_order_is_validated(self):
+        kon = sqlite3.connect(':memory:')
+        try:
+            with self.assertRaises(ValueError):
+                position_monitor.set_threshold(kon, 'warn', 50)
+            with self.assertRaises(ValueError):
+                position_monitor.set_threshold(kon, 'critical', 20)
+        finally:
+            kon.close()
 
 if __name__ == "__main__":
     unittest.main()
