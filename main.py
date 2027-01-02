@@ -11,6 +11,7 @@ import jupiter
 import meteora
 import net
 import notify
+import position_monitor
 import rugcheck
 
 MENU_PERINTAH = [
@@ -781,6 +782,7 @@ def main():
     db.muat_filter(kon)
     status = {"mulai": time.time(), "siklus_terakhir": None, "jumlah_pool": 0, "jumlah_lolos": 0, "pools": []}
     offset = None
+    lpmon_terakhir = 0
     if not uji:
         bot_id = config.TELEGRAM_TOKEN.split(":", 1)[0].strip()
         if str(config.TELEGRAM_CHAT_ID).strip() == bot_id:
@@ -799,6 +801,13 @@ def main():
         while True:
             try:
                 siklus(kon, uji, status=status)
+                if config.WALLET_ADDRESS and (uji or time.time() - lpmon_terakhir >= config.LPMON_INTERVAL):
+                    try:
+                        hasil_lpmon = position_monitor.siklus(kon)
+                        lpmon_terakhir = time.time()
+                        logging.info("LP monitor: %s", hasil_lpmon)
+                    except Exception:
+                        logging.exception("LP position monitor gagal; screening utama tetap berjalan")
             except Exception:
                 logging.exception("siklus gagal")
             if uji:
