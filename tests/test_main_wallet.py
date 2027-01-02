@@ -1,19 +1,27 @@
 import sqlite3
 import unittest
+from unittest.mock import patch
 
+import db
+import main
 import main_wallet
+import notify
 
 
 class MainWalletTests(unittest.TestCase):
     def test_tables_are_isolated(self):
-        conn = sqlite3.connect(":memory:")
-        conn.execute("CREATE TABLE existing_wallet_tracking (address TEXT)")
+        conn = db.buka(":memory:")
+        legacy_wallet = "11111111111111111111111111111111"
+        db.wallet_tambah(conn, legacy_wallet, "Wallet Tracking lama")
         main_wallet.init_db(conn)
         tables = {row[0] for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
-        self.assertIn("existing_wallet_tracking", tables)
+        self.assertIn("wallet", tables)
+        self.assertIn("wallet_pos", tables)
         self.assertTrue({"mw_settings", "mw_price_state", "mw_rug_history"} <= tables)
+        self.assertEqual(db.wallet_daftar(conn)[0][0], legacy_wallet)
+        conn.close()
 
     def test_sol_price_orientation(self):
         sol = main_wallet.SOL_MINT
@@ -53,6 +61,50 @@ class MainWalletTests(unittest.TestCase):
         self.assertEqual(main_wallet._alert_level(30, 30, 50), 1)
         self.assertEqual(main_wallet._alert_level(49.9, 30, 50), 1)
         self.assertEqual(main_wallet._alert_level(50, 30, 50), 2)
+
+    def test_warning_runs_rugcheck_even_when_position_is_in_range(self):
+        conn = db.buka(":memory:")
+        main_wallet.init_db(conn)
+        wallet_address = "11111111111111111111111111111111"
+        token_mint = "TokenMint111111111111111111111111111111111"
+        pool_address = "PoolAddress1111111111111111111111111111111"
+        main_wallet._save_setting(conn, "wallet", wallet_address)
+        position = {
+            "poolAddress": pool_address,
+            "tokenXMint": token_mint,
+            "tokenYMint": main_wallet.SOL_MINT,
+            "poolPrice": 0.00002,
+            "outOfRange": False,
+        }
+        portfolio = {"pools": [position]}
+        sent = []
+        with patch.object(main_wallet, "_open_portfolio", return_value=portfolio), \\
+             patch.object(main_wallet, "_rug_check", return_value="RugCheck report") as rug, \\
+             patch.object(notify, "kirim", side_effect=lambda message: sent.append(message) or True):
+            main_wallet._save_setting(conn, "last_monitor", "0")
+            main_wallet.monitor(conn)  # establish baseline
+            position["poolPrice"] = 0.000014  # 30% drop, still IN RANGE
+            main_wallet._save_setting(conn, "last_monitor", "0")
+            main_wallet.monitor(conn)
+            self.assertEqual(rug.call_count, 1)
+            self.assertIn("PRICE WARNING", sent[0])
+            self.assertIn("IN RANGE", sent[0])
+            self.assertIn("Penurunan: -30.00%", sent[0])
+            position["poolPrice"] = 0.000009  # escalation to critical
+            main_wallet._save_setting(conn, "last_monitor", "0")
+            main_wallet.monitor(conn)
+            self.assertEqual(rug.call_count, 2)
+            self.assertIn("PRICE CRITICAL", sent[1])
+        conn.close()
+
+    def test_main_wallet_is_registered_as_single_new_command(self):
+        conn = db.buka(":memory:")
+        main_wallet.init_db(conn)
+        text, markup = main._jalankan_perintah(conn, {}, "main-wallet", [])
+        self.assertIn("MAIN WALLET", text)
+        self.assertIn("mw:overview", str(markup))
+        self.assertEqual(sum(1 for cmd, _ in main.MENU_PERINTAH if cmd == "main-wallet"), 1)
+        conn.close()
 
 
 if __name__ == "__main__":
