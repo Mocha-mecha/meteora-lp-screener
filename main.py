@@ -794,6 +794,12 @@ def tangani_callback(kon, status, event):
         notify.kirim(prompt, chat_id=chat_id, reply_markup=markup)
         return
 
+    if data == "lpwallet:clear":
+        position_monitor.set_wallet(kon, "")
+        notify.jawab_callback(event["id"], "Main wallet dihapus")
+        notify.ubah_pesan(chat_id, msg_id, "Main wallet dihapus. LP monitor nonaktif; screening utama tetap berjalan.", reply_markup=_kb_menu())
+        return
+
     if data == "lpwallet:set" or data.startswith("lpset:"):
         if data == "lpwallet:set":
             status["menunggu"] = {"jenis": "lp_wallet", "kadaluarsa": time.time() + 180}
