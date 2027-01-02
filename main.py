@@ -24,6 +24,8 @@ MENU_PERINTAH = [
     ("cek", "Cek detail 1 pool: /cek <alamat_pool|simbol>"),
     ("scan", "Jalankan screening siklus sekarang"),
     ("positions", "Lihat posisi LP wallet Anda beserta PnL dan fee"),
+    ("wallet", "Lihat atau ganti main wallet LP monitor"),
+    ("risk", "Lihat atau ubah ambang peringatan meme/SOL"),
 ]
 
 
@@ -224,6 +226,7 @@ def _kb_menu():
         [_btn("🎯 Kandidat", "cmd:kandidat"), _btn("🔎 Cek Pool", "cmd:cek")],
         [_btn("⚙️ Filter", "cmd:filter"), _btn("📊 Status", "cmd:status")],
         [_btn("🌐 Tes Jaringan", "cmd:ping")],
+        [_btn("👛 Main Wallet", "cmd:wallet"), _btn("⚠️ Risk Settings", "cmd:risk")],
     ])
 
 
@@ -580,6 +583,54 @@ def _cmd_positions(kon, _status, _arg):
     return position_monitor.laporan(kon), _kb_menu()
 
 
+def _cmd_positions(kon, _status, _arg):
+    return position_monitor.laporan(kon), _kb_menu()
+
+
+def _kb_risk():
+    cfg = position_monitor.pengaturan_runtime()
+    return _kb_inline([
+        [_btn(f"WARNING · {cfg['warn']:g}%", "lpset:warn"), _btn(f"CRITICAL · {cfg['critical']:g}%", "lpset:critical")],
+        [_btn("👛 Ganti Main Wallet", "lpwallet:set"), _btn("🧹 Hapus Wallet", "lpwallet:clear")],
+        [_btn("🔄 Refresh", "cmd:risk"), _btn("📊 Posisi", "cmd:positions")],
+    ])
+
+
+def _cmd_wallet(kon, status, arg):
+    if arg:
+        if len(arg) == 1 and arg[0].lower() in ("clear", "hapus", "off"):
+            position_monitor.set_wallet(kon, "")
+            return "✅ Main wallet dihapus. LP monitor sekarang nonaktif; screening utama tetap berjalan.", _kb_menu()
+        wallet = _ekstrak_alamat(arg[0])
+        if not wallet:
+            return "Alamat wallet Solana tidak valid. Kirim alamat publik base58 (32–44 karakter), atau gunakan /wallet clear.", _kb_menu()
+        position_monitor.set_wallet(kon, wallet)
+        return f"✅ Main wallet diperbarui:\n{wallet}\nMonitoring posisi aktif pada siklus berikutnya.", _kb_risk()
+    status["menunggu"] = {"jenis": "lp_wallet", "kadaluarsa": time.time() + 180}
+    return "Kirim alamat publik Solana untuk dijadikan main wallet.\nKetik /batal untuk membatalkan. Private key/seed phrase tidak diperlukan.", {"force_reply": True, "selective": True, "input_field_placeholder": "Public Solana wallet address"}
+
+
+def _cmd_risk(kon, _status, arg):
+    if len(arg) == 2 and arg[0].lower() in ("warn", "warning", "critical", "crit"):
+        key = "critical" if arg[0].lower() in ("critical", "crit") else "warn"
+        try:
+            value = position_monitor.set_threshold(kon, key, _parse_angka(arg[1]))
+        except (ValueError, TypeError) as exc:
+            return f"❌ {exc}", _kb_risk()
+        return f"✅ Ambang {key.upper()} diperbarui menjadi {value:g}%.", _kb_risk()
+    cfg = position_monitor.pengaturan_runtime()
+    wallet = cfg["wallet"] or "(belum diatur)"
+    text = "\n".join([
+        "LP POSITION RISK SETTINGS",
+        f"Main wallet: {wallet}",
+        f"WARNING: turun {cfg['warn']:g}% dari baseline meme/SOL",
+        f"CRITICAL: turun {cfg['critical']:g}% dari baseline meme/SOL",
+        "Ambang berlaku walaupun posisi masih IN RANGE.",
+        "",
+        "Ubah cepat: /risk warn 30 atau /risk critical 50",
+    ])
+    return text, _kb_risk()
+
 def _cmd_scan(kon, status, _arg):
     jumlah, lolos, kandidat = siklus(kon, status=status)
     return (
@@ -599,6 +650,8 @@ _PERINTAH = {
     "cek": _cmd_cek,
     "scan": _cmd_scan,
     "positions": _cmd_positions,
+    "wallet": _cmd_wallet,
+    "risk": _cmd_risk,
 }
 
 
