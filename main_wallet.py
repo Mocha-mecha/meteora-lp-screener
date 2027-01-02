@@ -102,15 +102,20 @@ def _rug_summary(report, pool_address=None):
     score = _num(report.get("score_normalised"))
     mint_auth = token.get("mintAuthority")
     freeze_auth = token.get("freezeAuthority")
+    mint_label = "tidak diketahui" if "mintAuthority" not in token else ("AKTIF" if mint_auth else "nonaktif/tidak ada")
+    freeze_label = "tidak diketahui" if "freezeAuthority" not in token else ("AKTIF" if freeze_auth else "nonaktif/tidak ada")
     lines = [
         f"Skor RugCheck: {score if score is not None else 'tidak tersedia'}",
-        f"Mint authority: {'AKTIF' if mint_auth else 'nonaktif/tidak ada'}",
-        f"Freeze authority: {'AKTIF' if freeze_auth else 'nonaktif/tidak ada'}",
+        f"Mint authority: {mint_label}",
+        f"Freeze authority: {freeze_label}",
         f"Risiko danger: {', '.join(danger) if danger else 'tidak ditemukan pada data'}",
         f"Risiko warning: {', '.join(warn) if warn else 'tidak ditemukan pada data'}",
     ]
 
-    metrics_complete = isinstance(holders, list) and supply is not None and supply > 0
+    metrics_complete = (isinstance(holders, list) and supply is not None and supply > 0
+                        and isinstance(report.get("insiderNetworks"), list)
+                        and report.get("creatorBalance") is not None
+                        and "mintAuthority" in token and "freezeAuthority" in token)
     if metrics_complete:
         known = report.get("knownAccounts") or {}
         def is_protocol_account(holder):
