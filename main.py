@@ -927,13 +927,8 @@ def main():
         while True:
             try:
                 siklus(kon, uji, status=status)
-                if config.WALLET_ADDRESS and (uji or time.time() - lpmon_terakhir >= config.LPMON_INTERVAL):
-                    try:
-                        hasil_lpmon = position_monitor.siklus(kon)
-                        lpmon_terakhir = time.time()
-                        logging.info("LP monitor: %s", hasil_lpmon)
-                    except Exception:
-                        logging.exception("LP position monitor gagal; screening utama tetap berjalan")
+                if uji and config.WALLET_ADDRESS:
+                    logging.info('LP monitor one-shot: %s', position_monitor.siklus(kon))
             except Exception:
                 logging.exception("siklus gagal")
             if uji:
