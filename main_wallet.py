@@ -2,7 +2,6 @@
 import logging
 import re
 import time
-import checks
 import config
 import net
 import rugcheck
@@ -91,13 +90,16 @@ def _rug_summary(report, pool_address=None):
         return None, "Data RugCheck tidak tersedia atau formatnya tidak valid."
     token = report["token"]
     risks = report.get("risks")
+    holders = report.get("topHolders")
+    supply = _num(token.get("supply"))
     if not isinstance(risks, list):
         return None, "Data risiko RugCheck tidak lengkap."
+
     danger = [r.get("name", "unknown") for r in risks
               if isinstance(r, dict) and str(r.get("level", "")).lower() == "danger"]
     warn = [r.get("name", "unknown") for r in risks
             if isinstance(r, dict) and str(r.get("level", "")).lower() in ("warn", "warning")]
-    score = report.get("score_normalised")
+    score = _num(report.get("score_normalised"))
     mint_auth = token.get("mintAuthority")
     freeze_auth = token.get("freezeAuthority")
     lines = [
@@ -107,20 +109,45 @@ def _rug_summary(report, pool_address=None):
         f"Risiko danger: {', '.join(danger) if danger else 'tidak ditemukan pada data'}",
         f"Risiko warning: {', '.join(warn) if warn else 'tidak ditemukan pada data'}",
     ]
-    if pool_address:
-        passed, reason = checks.cek_rug(report, {"alamat": pool_address})
-        verdict = "LOLOS ambang filter" if passed else "PERLU PERHATIAN"
-        lines.append(f"Screening holder/insider: {verdict} ({reason})")
-    if score is None:
+
+    metrics_complete = isinstance(holders, list) and supply is not None and supply > 0
+    if metrics_complete:
+        known = report.get("knownAccounts") or {}
+        def is_protocol_account(holder):
+            owner = holder.get("owner") or holder.get("address")
+            tag = known.get(owner) or {}
+            return (isinstance(tag, dict) and tag.get("type") in ("AMM", "LOCKER")) or owner == pool_address
+
+        ordinary = [h for h in holders if isinstance(h, dict) and not is_protocol_account(h)]
+        top10 = sum(sorted((_num(h.get("pct")) or 0 for h in ordinary), reverse=True)[:10])
+        creator = report.get("creator")
+        dev = (_num(report.get("creatorBalance")) or 0) / supply * 100
+        if creator:
+            dev = max(dev, sum((_num(h.get("pct")) or 0 for h in ordinary)
+                               if h.get("owner") == creator))
+        networks = report.get("insiderNetworks") or []
+        insider = sum((_num(n.get("tokenAmount")) or 0 for n in networks
+                       if isinstance(n, dict))) / supply * 100
+        lines.extend([
+            f"Top 10 holder: {top10:.2f}% (ambang 30%)",
+            f"Creator/dev: {dev:.2f}% (ambang 10%)",
+            f"Insider network: {insider:.2f}% (ambang 25%)",
+        ])
+    else:
+        lines.append("Distribusi holder/dev/insider: data tidak lengkap.")
+
+    high_risk = bool(danger or mint_auth or freeze_auth or
+                     (score is not None and score >= 50))
+    concentration = metrics_complete and (top10 > 30 or dev > 10 or insider > 25)
+    if score is None or not metrics_complete:
         lines.append("Kesimpulan: data tidak lengkap; token tidak boleh dianggap aman.")
-    elif danger or mint_auth or freeze_auth:
-        lines.append("Kesimpulan: ditemukan indikator risiko tinggi.")
+    elif high_risk or concentration:
+        lines.append("Kesimpulan: ditemukan indikator risiko tinggi/perlu perhatian.")
     elif warn:
         lines.append("Kesimpulan: ada indikator peringatan; perlu pemeriksaan manual.")
     else:
         lines.append("Kesimpulan: tidak ada indikator di atas pada laporan ini; bukan jaminan aman.")
-    return "\n".join(lines), None
-
+    return "\\n".join(lines), None
 
 def _rug_check(kon, mint, wallet=None, pool=None, trigger="manual", drawdown=None):
     report = rugcheck.ambil_laporan(mint)
