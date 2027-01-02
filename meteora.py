@@ -19,6 +19,8 @@ def _ubah(mentah):
     x, y = mentah["token_x"], mentah["token_y"]
     if x["address"] == config.SOL_MINT:
         x, y = y, x
+    kum = (mentah.get("cumulative_metrics") or {}).get("volume")
+    holders = x.get("holders")
     return dict(
         alamat=mentah["address"],
         nama=mentah["name"],
@@ -31,6 +33,8 @@ def _ubah(mentah):
         volume_24h=float(mentah["volume"]["24h"]),
         bin_step=int(mentah["pool_config"]["bin_step"]),
         dibuat=_detik(mentah["created_at"]),
+        holders=int(holders) if holders is not None else None,
+        vol_kumulatif=float(kum) if kum is not None else None,
     )
 
 

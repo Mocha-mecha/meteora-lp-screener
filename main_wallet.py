@@ -1,6 +1,7 @@
 """Fitur Main Wallet terpisah dari Wallet Tracking dan screening lama."""
 import logging
 import re
+import sqlite3
 import time
 
 import config
@@ -35,8 +36,11 @@ def init_db(kon):
 
 
 def _setting(kon, key, default=None):
-    row = kon.execute("SELECT value FROM mw_settings WHERE key=?", (key,)).fetchone()
-    return row[0] if row else default
+    try:
+        row = kon.execute("SELECT value FROM mw_settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row else default
+    except sqlite3.OperationalError:
+        return default
 
 
 def _save_setting(kon, key, value):
@@ -131,7 +135,7 @@ def _rug_summary(report, pool_address=None):
         creator = report.get("creator")
         dev = (_num(report.get("creatorBalance")) or 0) / supply * 100
         if creator:
-            dev = max(dev, sum((_num(h.get("pct")) or 0 for h in ordinary)
+            dev = max(dev, sum((_num(h.get("pct")) or 0) for h in ordinary
                                if h.get("owner") == creator))
         networks = report.get("insiderNetworks") or []
         insider = sum((_num(n.get("tokenAmount")) or 0 for n in networks
@@ -195,6 +199,16 @@ def _portfolio_text(data):
     ])
 
 
+def _force_reply(placeholder):
+    return {"force_reply": True, "selective": True, "input_field_placeholder": placeholder}
+
+
+def batal_input(kon):
+    """Bersihkan state input Main Wallet saat pengguna berpindah ke perintah lain."""
+    if _setting(kon, "pending"):
+        _save_setting(kon, "pending", "")
+
+
 def _menu(kon):
     wallet = _setting(kon, "wallet")
     warning = _setting(kon, "warning_pct", "30")
@@ -213,6 +227,8 @@ def _menu(kon):
             [{"text": "Atur Price Warning", "callback_data": "mw:threshold"},
              {"text": "Riwayat Rug Check", "callback_data": "mw:history"}],
             [{"text": "Refresh", "callback_data": "mw:menu"}],
+            [{"text": "◀️ Kembali", "callback_data": "m:home"},
+             {"text": "🏠 Menu", "callback_data": "m:home"}],
         ]},
     )
 
@@ -230,14 +246,27 @@ def handle_callback(kon, event):
         return text, markup, True
     if data == "mw:wallet":
         _save_setting(kon, "pending", "wallet")
-        return "Kirim alamat public wallet Solana yang akan dipakai khusus Main Wallet. Jangan kirim private key atau seed phrase.", None, False
+        return (
+            "Kirim alamat public wallet Solana yang akan dipakai khusus Main Wallet. "
+            "Jangan kirim private key atau seed phrase.",
+            _force_reply("Alamat public wallet Solana"),
+            False,
+        )
     if data == "mw:rug":
         _save_setting(kon, "pending", "mint")
-        return "Kirim token mint address untuk menjalankan Rug Check manual.", None, False
+        return (
+            "Kirim token mint address untuk menjalankan Rug Check manual.",
+            _force_reply("Alamat mint token"),
+            False,
+        )
     if data == "mw:threshold":
         _save_setting(kon, "pending", "threshold")
-        return ("Kirim dua angka dipisahkan spasi: batas WARNING lalu CRITICAL.\n"
-                "Contoh: 30 50 (rentang 5–90, critical harus lebih besar)."), None, False
+        return (
+            "Kirim dua angka dipisahkan spasi: batas WARNING lalu CRITICAL.\n"
+            "Contoh: 30 50 (rentang 5–90, critical harus lebih besar).",
+            _force_reply("30 50"),
+            False,
+        )
     if data == "mw:history":
         rows = kon.execute(
             "SELECT mint,trigger,drawdown,result,checked_at FROM mw_rug_history "
@@ -279,40 +308,49 @@ def handle_callback(kon, event):
 
 
 def handle_input(kon, teks):
-    parts = teks.strip().split(maxsplit=1)
-    if parts and parts[0].split("@")[0].lower() == "/main-wallet":
+    bersih = teks.strip()
+    if bersih.startswith("/") and bersih.lower() not in ("/batal", "batal"):
         _save_setting(kon, "pending", "")
         return None
     pending = _setting(kon, "pending")
     if not pending:
         return None
     _save_setting(kon, "pending", "")
-    if teks.strip().lower() in ("/batal", "batal"):
+    if bersih.lower() in ("/batal", "batal"):
         return "Pengaturan Main Wallet dibatalkan.", _menu(kon)[1]
     if pending == "wallet":
-        wallet = teks.strip()
+        wallet = bersih
         if not WALLET_RE.fullmatch(wallet):
             _save_setting(kon, "pending", "wallet")
-            return "Alamat wallet tidak valid. Kirim alamat public Solana (Base58), atau /batal.", None
+            return (
+                "Alamat wallet tidak valid. Kirim alamat public Solana (Base58), atau /batal.",
+                _force_reply("Alamat public wallet Solana"),
+            )
         _save_setting(kon, "wallet", wallet)
         return f"Main Wallet berhasil disimpan: {wallet}\nWallet Tracking lama tidak berubah.", _menu(kon)[1]
     if pending == "mint":
-        mint = teks.strip()
+        mint = bersih
         if not WALLET_RE.fullmatch(mint):
             _save_setting(kon, "pending", "mint")
-            return "Mint address tidak valid. Kirim alamat mint Solana, atau /batal.", None
+            return (
+                "Mint address tidak valid. Kirim alamat mint Solana, atau /batal.",
+                _force_reply("Alamat mint token"),
+            )
         result = _rug_check(kon, mint, trigger="manual")
         return f"RUG CHECK — {mint}\n{result}", _menu(kon)[1]
     if pending == "threshold":
-        parts = teks.replace(",", " ").split()
+        parts = bersih.replace(",", " ").split()
         try:
             warning, critical = (float(v) for v in parts)
         except (ValueError, TypeError):
             _save_setting(kon, "pending", "threshold")
-            return "Format tidak valid. Contoh: 30 50", None
+            return "Format tidak valid. Contoh: 30 50", _force_reply("30 50")
         if len(parts) != 2 or not (5 <= warning < critical <= 90):
             _save_setting(kon, "pending", "threshold")
-            return "Batas tidak valid. Gunakan WARNING 5–89 dan CRITICAL lebih besar, maksimal 90.", None
+            return (
+                "Batas tidak valid. Gunakan WARNING 5–89 dan CRITICAL lebih besar, maksimal 90.",
+                _force_reply("30 50"),
+            )
         _save_setting(kon, "warning_pct", warning)
         _save_setting(kon, "critical_pct", critical)
         return f"Price warning disimpan: -{warning:g}% / -{critical:g}%.", _menu(kon)[1]
@@ -323,7 +361,7 @@ def _alert_level(drawdown, warning, critical):
     return 2 if drawdown >= critical else 1 if drawdown >= warning else 0
 
 
-def monitor(kon):
+def monitor(kon, selang_fn=None):
     """Dipanggil satu kali per siklus bot. API fail-closed: tidak mengubah status jika data gagal."""
     wallet = _setting(kon, "wallet")
     if not wallet:
@@ -340,6 +378,8 @@ def monitor(kon):
     warning = float(_setting(kon, "warning_pct", "30"))
     critical = float(_setting(kon, "critical_pct", "50"))
     for position in portfolio.get("pools", []):
+        if selang_fn:
+            selang_fn()
         pool_address = position.get("poolAddress")
         mint_x, mint_y = position.get("tokenXMint"), position.get("tokenYMint")
         if not pool_address or (mint_x == SOL_MINT) == (mint_y == SOL_MINT):
