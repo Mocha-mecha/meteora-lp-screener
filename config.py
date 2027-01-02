@@ -68,7 +68,7 @@ FILTER_ALIAS = {
 FILTER_DEFAULT = {k: globals()[attr] for k, (attr, _, _) in FILTER_KUNCI.items()}
 
 
-// LP Position Monitor — opsional, read-only.
+# LP Position Monitor — opsional, read-only.
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "").strip()
 LPMON_INTERVAL = 300
 LPMON_MAX_POOLS = 20
